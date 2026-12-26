@@ -108,6 +108,7 @@ def run(dry_run):
         request["files"] = {n: base64.b64encode(files[n]).decode() for n in writes}
         transfer(ssh, request)
         print(f"同步完成，写入 {len(writes)} 个，移除 {len(report['remove'])} 个")
+    return ssh, request["hashes"]
 
 
 if __name__ == "__main__":
