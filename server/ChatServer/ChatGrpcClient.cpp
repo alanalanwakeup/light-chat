@@ -50,6 +50,7 @@ TextChatMsgRsp ChatGrpcClient::NotifyTextChatMsg(std::string server_ip,
 
 	auto& pool = find_iter->second;
 	ClientContext context;
+	context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(8));
 	auto stub = pool->getConnection();
 	Status status = stub->NotifyTextChatMsg(&context, req, &rsp);
 	Defer defercon([&stub, this, &pool]() {
@@ -79,6 +80,7 @@ KickUserRsp ChatGrpcClient::NotifyKickUser(std::string server_ip, const KickUser
 
 	auto& pool = find_iter->second;
 	ClientContext context;
+	context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(8));
 	auto stub = pool->getConnection();
 	Defer defercon([&stub, this, &pool]() {
 		pool->returnConnection(std::move(stub));

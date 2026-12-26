@@ -23,7 +23,7 @@ void HttpConnection::Start()
 				self->CheckDeadline();
 			}
 			catch (std::exception& exp) {
-				std::cout << "exception is " << exp.what() << std::endl;
+				std::cout << "Operation failed" << std::endl;
 			}
 		}
 	);
@@ -155,7 +155,7 @@ void HttpConnection::HandleReq() {
 	}
 
 	if (_request.method() == http::verb::post) {
-		bool success = LogicSystem::GetInstance()->HandlePost(_request.target(), shared_from_this());
+		bool success = LogicSystem::GetInstance()->HandlePost(std::string(_request.target()), shared_from_this());
 		if (!success) {
 			_response.result(http::status::not_found);
 			_response.set(http::field::content_type, "text/plain");

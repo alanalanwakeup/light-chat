@@ -1,9 +1,16 @@
 #include "CServer.h"
+#include "ConfigMgr.h"
 #include <iostream>
 #include "HttpConnection.h"
 #include "AsioIOServicePool.h"
+
+static net::ip::address ListenAddress() {
+	const auto host = ConfigMgr::Inst()["GateServer"]["Host"];
+	return host.empty() ? net::ip::address_v4::loopback() : net::ip::make_address(host);
+}
+
 CServer::CServer(boost::asio::io_context& ioc, unsigned short& port) :_ioc(ioc),
-_acceptor(ioc, tcp::endpoint(tcp::v4(), port)) {
+_acceptor(ioc, tcp::endpoint(ListenAddress(), port)) {
 
 }
 
@@ -26,7 +33,7 @@ void CServer::Start()
 			self->Start();
 		}
 		catch (std::exception& exp) {
-			std::cout << "exception is " << exp.what() << std::endl;
+			std::cout << "Operation failed" << std::endl;
 			self->Start();
 		}
 	});

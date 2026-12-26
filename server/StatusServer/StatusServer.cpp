@@ -11,7 +11,9 @@
 void RunServer() {
 	auto& cfg = ConfigMgr::Inst();
 
-	std::string server_address(cfg["StatusServer"]["Host"] + ":" + cfg["StatusServer"]["Port"]);
+	auto status = cfg["StatusServer"];
+	const auto server_address = status["Socket"].empty()
+		? status["Host"] + ":" + status["Port"] : "unix:" + status["Socket"];
 	StatusServiceImpl service;
 
 	grpc::ServerBuilder builder;
@@ -21,7 +23,8 @@ void RunServer() {
 
 	// 构建并启动gRPC服务器
 	std::unique_ptr<grpc::Server> server(builder.BuildAndStart());
-	std::cout << "Server listening on " << server_address << std::endl;
+	if (!server) throw std::runtime_error("RPC startup failed");
+	std::cout << "StatusServer ready" << std::endl;
 
 	// 创建Boost.Asio的io_context
 	boost::asio::io_context io_context;
@@ -38,10 +41,11 @@ void RunServer() {
 		});
 
 	// 在单独的线程中运行io_context
-	std::thread([&io_context]() { io_context.run(); }).detach();
+	std::thread io_thread([&io_context]() { io_context.run(); });
 
 	// 等待服务器关闭
 	server->Wait();
+	io_thread.join();
 
 }
 
@@ -51,7 +55,7 @@ int main(int argc, char** argv) {
 		RedisMgr::GetInstance()->Close();
 	}
 	catch (std::exception const& e) {
-		std::cerr << "Error: " << e.what() << std::endl;
+		std::cerr << "Operation failed" << std::endl;
 		RedisMgr::GetInstance()->Close();
 		return EXIT_FAILURE;
 	}

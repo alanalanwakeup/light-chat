@@ -20,11 +20,11 @@ using message::StatusService;
 
 class StatusConPool {
 public:
-	StatusConPool(size_t poolSize, std::string host, std::string port)
-		: poolSize_(poolSize), host_(host), port_(port), b_stop_(false) {
+	StatusConPool(size_t poolSize, const std::string& address)
+		: b_stop_(false), poolSize_(poolSize) {
 		for (size_t i = 0; i < poolSize_; ++i) {
 
-			std::shared_ptr<Channel> channel = grpc::CreateChannel(host + ":" + port,
+			std::shared_ptr<Channel> channel = grpc::CreateChannel(address,
 				grpc::InsecureChannelCredentials());
 
 			connections_.push(StatusService::NewStub(channel));
@@ -73,8 +73,6 @@ public:
 private:
 	atomic<bool> b_stop_;
 	size_t poolSize_;
-	std::string host_;
-	std::string port_;
 	std::queue<std::unique_ptr<StatusService::Stub>> connections_;
 	std::mutex mutex_;
 	std::condition_variable cond_;

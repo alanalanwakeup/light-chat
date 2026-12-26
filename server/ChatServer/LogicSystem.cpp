@@ -15,10 +15,18 @@ LogicSystem::LogicSystem():_b_stop(false), _p_server(nullptr){
 	_worker_thread = std::thread (&LogicSystem::DealMsg, this);
 }
 
-LogicSystem::~LogicSystem(){
-	_b_stop = true;
+LogicSystem::~LogicSystem() {
+	Stop();
+}
+
+void LogicSystem::Stop() {
+	{
+		std::lock_guard<std::mutex> lock(_mutex);
+		_b_stop = true;
+	}
 	_consume.notify_one();
-	_worker_thread.join();
+	if (_worker_thread.joinable()) _worker_thread.join();
+	_p_server.reset();
 }
 
 void LogicSystem::PostMsgToQue(shared_ptr < LogicNode> msg) {

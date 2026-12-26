@@ -28,7 +28,10 @@ int main()
 		LogicSystem::GetInstance()->SetServer(chat_server);
 		chat_server->StartTimer();
 
-		std::string server_address(cfg["SelfServer"]["Host"] + ":" + cfg["SelfServer"]["RPCPort"]);
+		const auto rpc_socket = cfg["SelfServer"]["RPCSocket"];
+		const auto server_address = rpc_socket.empty()
+			? cfg["SelfServer"]["Host"] + ":" + cfg["SelfServer"]["RPCPort"]
+			: "unix:" + rpc_socket;
 		ChatServiceImpl service;
 		service.RegisterServer(chat_server);
 		grpc::ServerBuilder builder;
@@ -37,7 +40,8 @@ int main()
 		builder.RegisterService(&service);
 		// 构建并启动gRPC服务器
 		std::unique_ptr<grpc::Server> server(builder.BuildAndStart());
-		std::cout << "RPC Server listening on " << server_address << std::endl;
+		if (!server) throw std::runtime_error("RPC startup failed");
+		std::cout << "ChatServer ready" << std::endl;
 
 		//单独启动一个线程处理grpc服务
 		std::thread  grpc_server_thread([&server]() {
@@ -51,14 +55,16 @@ int main()
 			server->Shutdown();
 			});
 		io_context.run();
+		grpc_server_thread.join();
+		LogicSystem::GetInstance()->Stop();
 		RedisMgr::GetInstance()->DelCount(server_name);
 		RedisMgr::GetInstance()->Close();
-		grpc_server_thread.join();
 	}
 	catch (std::exception& e) {
-		std::cerr << "Exception: " << e.what() << endl;
+		std::cerr << "Operation failed" << endl;
 		RedisMgr::GetInstance()->DelCount(server_name);
 		RedisMgr::GetInstance()->Close();
+		return EXIT_FAILURE;
 	}
 
 }

@@ -16,7 +16,7 @@ _works(size), _nextIOService(0){
 }
 
 AsioIOServicePool::~AsioIOServicePool() {
-	std::cout << "AsioIOServicePool destruct" << endl;
+	Stop();
 }
 
 boost::asio::io_context& AsioIOServicePool::GetIOService() {
@@ -32,11 +32,12 @@ void AsioIOServicePool::Stop(){
 	//当iocontext已经绑定了读或写的监听事件后，还需要手动stop该服务。
 	for (auto& work : _works) {
 		//把服务先停止
+		if (!work) continue;
 		work->get_io_context().stop();
 		work.reset();
 	}
 
 	for (auto& t : _threads) {
-		t.join();
+		if (t.joinable()) t.join();
 	}
 }
