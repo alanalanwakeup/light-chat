@@ -93,9 +93,13 @@ def stage(name, command, log):
 
 def build_and_test(root, out, options, log):
     prefix = root / "deps/gtest-1.14.0/usr"
+    server = root / "deps/server/usr"
+    if server.resolve() != server:
+        raise ValueError("服务依赖目录不能是链接")
+    os.environ["LD_LIBRARY_PATH"] = str(server / "lib/x86_64-linux-gnu")
     configure = ["cmake", "-S", str(root / "src"), "-B", str(out),
                  "-DBUILD_TESTING=ON", "-DCMAKE_BUILD_TYPE=" + options["config"],
-                 f"-DCMAKE_PREFIX_PATH={prefix}"]
+                 "-DLIGHTCHAT_SERVERS=ON", f"-DCMAKE_PREFIX_PATH={prefix};{server}"]
     if stage("CMake 配置", configure, log):
         return CONFIGURE_FAILED
     if stage("编译", ["cmake", "--build", str(out), "--parallel", "2"], log):
