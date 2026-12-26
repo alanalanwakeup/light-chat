@@ -25,7 +25,7 @@ def snapshot(repo):
     # 本地可能尚无提交。既要带上新增文件，也要跳过已从工作树移除的文件。
     paths = subprocess.check_output([
         "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-        "--", "CMakeLists.txt", "server", "proto", "tests",
+        "--", "CMakeLists.txt", "server", "proto", "tests", "sql",
     ], cwd=repo)
     files = {}
     for name in sorted(set(paths.decode("utf-8").split("\0"))):

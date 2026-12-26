@@ -24,7 +24,8 @@ python -B scripts/sync_source.py
 | 仓库根目录、`server/` | `CMakeLists.txt` |
 | `server/GateServer/`、`server/StatusServer/`、`server/ChatServer/`、`server/common/`、`tests/`、`tests/unit/` | `.cpp`、`.h`、`CMakeLists.txt` |
 | `proto/` | `.proto`、`CMakeLists.txt` |
-| `tests/fixtures/` | `tcp_frames.json` |
+| `tests/fixtures/` | `tcp_frames.json`、`legacy.sql` |
+| `sql/` | `schema.sql`、`seed.sql`、`upgrade.sql` |
 
 文件主名以英文字母开头，只含英文字母、数字、下划线和连字符。其他路径一律排除，包括 `.git/`、`.codex/`、交接文档、脚本、运行配置和生成文件。扩展目录或文件类型时同步更新规则与[单元测试](../scripts/test_sync.py)。脚本会拦截链接、二进制特征和部分常见凭证格式。源码和测试样本仍须使用合成数据，禁止写入真实凭证。
 

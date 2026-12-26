@@ -15,6 +15,7 @@ import tempfile
 SOURCE = Path("/home/light/experiments/lightchat/src")
 MANIFEST = ".lightchat-sync.json"
 RESERVE = 20 * 1024**3
+SQL_FILES = {"sql/schema.sql", "sql/seed.sql", "sql/upgrade.sql", "tests/fixtures/legacy.sql"}
 CODE_DIRS = {
     "server/GateServer", "server/StatusServer", "server/ChatServer", "server/common",
     "tests", "tests/unit",
@@ -23,7 +24,7 @@ CODE_DIRS = {
 
 def allowed(name):
     directory, _, filename = name.rpartition("/")
-    if name == "tests/fixtures/tcp_frames.json" or name == "CMakeLists.txt":
+    if name in SQL_FILES or name == "tests/fixtures/tcp_frames.json" or name == "CMakeLists.txt":
         return True
     if filename == "CMakeLists.txt":
         return directory in CODE_DIRS | {"server", "proto"}
