@@ -1,0 +1,143 @@
+#include "Access.h"
+#include "Auth.h"
+#include "ConnectionPool.h"
+#include <gtest/gtest.h>
+#include <stdexcept>
+
+namespace {
+using namespace lightchat;
+
+int PrivatePeer(int thread, int uid) {
+    if (thread != 9) return 0;
+    if (uid == 7) return 8;
+    if (uid == 8) return 7;
+    return 0;
+}
+
+ErrorCodes Check(int uid, short message, const std::string& data) {
+    Json::Value root;
+    if (!ParseObject(data, root)) return Error_Json;
+    return Authorize(uid, message, root, PrivatePeer);
+}
+
+TEST(Gateway, RequiresStringFields) {
+    Json::Value body;
+    ASSERT_TRUE(ParseObject(R"({"email":"test","passwd":"sample"})", body));
+    EXPECT_TRUE(ValidLoginFields(body));
+    body["passwd"] = 1;
+    EXPECT_FALSE(ValidLoginFields(body));
+    body.removeMember("email");
+    EXPECT_FALSE(ValidLoginFields(body));
+}
+
+TEST(Gateway, RequiresNonemptyMatch) {
+    EXPECT_TRUE(Matches("sample", "sample"));
+    EXPECT_FALSE(Matches("sample", "other"));
+    EXPECT_FALSE(Matches("", ""));
+}
+
+TEST(Request, RejectsInvalidOrAmbiguousJson) {
+    Json::Value root;
+    for (const auto* value : {"{", "null", "[]", "{}{}", R"({"uid":7,"uid":8})", R"({"uid":7,})"}) {
+        EXPECT_FALSE(ParseObject(value, root));
+    }
+    EXPECT_FALSE(ParseObject(R"({"data":)" + std::string(40, '[') + "1" + std::string(40, ']') + "}", root));
+}
+
+TEST(Login, MissingWrongEmptyAndMatchingToken) {
+    EXPECT_EQ(UidInvalid, CheckTicket(false, "test", "test"));
+    EXPECT_EQ(TokenInvalid, CheckTicket(true, "other", "test"));
+    EXPECT_EQ(TokenInvalid, CheckTicket(true, "", ""));
+    EXPECT_EQ(Success, CheckTicket(true, "test", "test"));
+}
+
+TEST(Login, RejectsInvalidFieldsBeforeLookup) {
+    EXPECT_EQ(Error_Json, Check(0, 1005, R"({"uid":0,"token":"test"})"));
+    EXPECT_EQ(Error_Json, Check(0, 1005, R"({"uid":7,"token":[]})"));
+    EXPECT_EQ(TokenInvalid, Check(0, 1005, R"({"uid":7,"token":""})"));
+}
+
+TEST(Login, BindsOnlyOnce) {
+    const auto* login = R"({"uid":7,"token":"test"})";
+    EXPECT_EQ(Success, Check(0, 1005, login));
+    EXPECT_EQ(UidInvalid, Check(7, 1005, login));
+    EXPECT_EQ(UidInvalid, Check(8, 1005, login));
+}
+
+TEST(Access, RequiresLoginForEveryAction) {
+    for (auto id : {1023, 1025, 1027, 1029, 1039, 1045}) {
+        EXPECT_EQ(UidInvalid, Check(0, id, R"({"uid":7,"thread_id":9})"));
+    }
+    EXPECT_EQ(FriendRelationInvalid, Check(0, 1017, R"({"fromuid":7,"thread_id":9})"));
+}
+
+TEST(Access, UsesBoundIdentity) {
+    EXPECT_EQ(Success, Check(7, 1023, R"({"fromuid":7})"));
+    EXPECT_EQ(Success, Check(7, 1025, R"({"uid":7,"thread_id":0})"));
+    EXPECT_EQ(Success, Check(7, 1027, R"({"uid":7,"other_id":8})"));
+    EXPECT_EQ(Success, Check(7, 1045, R"({"uid":7,"friend_id":8})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1025, R"({"uid":8})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1027, R"({"uid":8,"other_id":7})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1045, R"({"uid":7,"friend_id":7})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1023, R"({"uid":8,"fromuid":7})"));
+    EXPECT_EQ(UidInvalid, Check(7, 999, R"({"uid":7})"));
+}
+
+TEST(Access, RejectsNonIntegerIdsAndInvalidCursors) {
+    for (const auto* uid : {"null", "7.0", "true", "2147483648", "\"7\"", "{}"}) {
+        EXPECT_EQ(UidInvalid, Check(7, 1025, std::string("{\"uid\":") + uid + "}"));
+    }
+    EXPECT_EQ(Error_Json, Check(7, 1025, R"({"uid":7,"thread_id":-1})"));
+    EXPECT_EQ(Error_Json, Check(7, 1029, R"({"thread_id":9,"message_id":[]})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1039, R"({"uid":7,"thread_id":9,"last_read_message_id":-1})"));
+}
+
+TEST(Access, HistoryUsesMembershipWithOrWithoutUid) {
+    const auto* history = R"({"thread_id":9,"message_id":0})";
+    EXPECT_EQ(Success, Check(7, 1029, history));
+    EXPECT_EQ(Success, Check(8, 1029, history));
+    EXPECT_EQ(UidInvalid, Check(10, 1029, history));
+    EXPECT_EQ(UidInvalid, Check(7, 1029, R"({"thread_id":99})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1029, R"({"thread_id":9,"uid":8})"));
+}
+
+TEST(Access, ReadCursorRequiresMembership) {
+    EXPECT_EQ(Success, Check(7, 1039, R"({"uid":7,"thread_id":9,"last_read_message_id":0})"));
+    EXPECT_EQ(UidInvalid, Check(10, 1039, R"({"uid":10,"thread_id":9,"last_read_message_id":1})"));
+    EXPECT_EQ(UidInvalid, Check(8, 1039, R"({"uid":7,"thread_id":9,"last_read_message_id":1})"));
+}
+
+TEST(Access, TextRequiresExactPair) {
+    const auto* text = R"({"fromuid":7,"touid":8,"thread_id":9,"text_array":[{"content":"test"}]})";
+    EXPECT_EQ(Success, Check(7, 1017, text));
+    EXPECT_EQ(FriendRelationInvalid, Check(8, 1017, text));
+    EXPECT_EQ(FriendRelationInvalid, Check(7, 1017, R"({"fromuid":7,"touid":10,"thread_id":9})"));
+    EXPECT_EQ(FriendRelationInvalid, Check(10, 1017, R"({"fromuid":10,"touid":8,"thread_id":9})"));
+}
+
+TEST(Access, RejectsInvalidTextBeforeWrite) {
+    EXPECT_EQ(Error_Json, Check(7, 1017, R"({"fromuid":7,"touid":8,"thread_id":9,"text_array":[]})"));
+    EXPECT_EQ(Error_Json, Check(7, 1017, R"({"fromuid":7,"touid":8,"thread_id":9,"text_array":[{}]})"));
+}
+
+TEST(Pool, RestoresSlotOnOpenFailure) {
+    ConnectionPool<std::unique_ptr<int>> pool(1);
+    auto create = [] { return std::make_unique<int>(42); };
+    EXPECT_FALSE(pool.take([] { return nullptr; }));
+    EXPECT_THROW(pool.take([]() -> std::unique_ptr<int> { throw std::runtime_error("failed"); }),
+                 std::runtime_error);
+    auto item = pool.take(create);
+    ASSERT_TRUE(item);
+    EXPECT_EQ(42, *item);
+    EXPECT_FALSE(pool.take(create, std::chrono::milliseconds(0)));
+    pool.put(std::move(item));
+    EXPECT_TRUE(pool.take([] { return nullptr; }));
+}
+
+TEST(Pool, ClosedPoolDoesNotReopen) {
+    ConnectionPool<std::unique_ptr<int>> pool(1);
+    pool.Close();
+    pool.put(std::make_unique<int>(1));
+    EXPECT_FALSE(pool.take([] { return std::make_unique<int>(42); }));
+}
+} // namespace
