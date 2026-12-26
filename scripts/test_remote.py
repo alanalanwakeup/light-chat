@@ -1,0 +1,104 @@
+"""本机离线检查远端入口的结果判定与调用边界。"""
+
+import contextlib
+import io
+from pathlib import Path
+import subprocess
+import unittest
+from unittest.mock import Mock, patch
+import xml.etree.ElementTree as ET
+
+import remote
+import remote_runner as runner
+
+
+class TestReports(unittest.TestCase):
+    def result(self, cases, code=0):
+        xml = f'<testsuite tests="{cases.count("<testcase")}">{cases}</testsuite>'
+        return runner.test_result(xml, code, self.lines.append)
+
+    def setUp(self):
+        self.lines = []
+
+    def test_pass_requires_execution(self):
+        self.assertEqual(self.result('<testcase name="Pass" status="run"/>'), 0)
+        self.assertIn("PASS Pass", self.lines)
+        self.assertEqual(self.result(""), 6)
+
+    def test_same_exit_code_distinct_outcomes(self):
+        self.assertEqual(self.result("", 8), 6)
+        self.assertEqual(self.result('<testcase status="fail"><failure/></testcase>', 8), 5)
+
+    def test_skipped_and_disabled_are_not_success(self):
+        self.assertEqual(self.result('<testcase status="disabled"/>', 8), 7)
+        self.assertEqual(self.result('<testcase status="run"/><testcase status="notrun"/>'), 7)
+
+    def test_failed_case_takes_precedence_over_skipped(self):
+        self.assertEqual(self.result('<testcase status="notrun"/><testcase status="fail"/>', 8), 5)
+
+    def test_failure_details_are_not_logged(self):
+        case = ('<testcase name="Probe" status="run"><failure message="private"/>'
+                '<system-out>test.cpp:42: Failure\nprivate</system-out></testcase>')
+        self.assertEqual(self.result(case), 5)
+        self.assertIn("断言位置 test.cpp:42", self.lines)
+        self.assertNotIn("private", "\n".join(self.lines))
+
+    def test_invalid_or_inconsistent_reports(self):
+        for data in ("", '<testsuite tests="1"/>', '<x tests="0"/>',
+                     '<testsuite tests="1"><testcase/></testsuite>'):
+            with self.subTest(data=data), self.assertRaises((ET.ParseError, ValueError)):
+                runner.test_result(data, 0, self.lines.append)
+        with self.assertRaises(ValueError):
+            self.result('<testcase status="run"/>', 8)
+
+
+class TestClient(unittest.TestCase):
+    @patch("remote.invoke")
+    @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
+    def test_local_status_and_options(self, sync, invoke):
+        for code in (0, 1, 3, 4, 5, 6, 7):
+            invoke.return_value = code
+            self.assertEqual(remote.main(["test", "--fresh", "-R", "^Example$"]), code)
+        self.assertEqual(invoke.call_args.args[1], {
+            "action": "test", "config": "Debug", "fresh": True, "filter": "^Example$"})
+        self.assertEqual(invoke.call_args.args[2], {"x": "hash"})
+        sync.assert_called_with(dry_run=False)
+
+    @patch("sync_source.run")
+    @patch("sync_source.connect", return_value=["ssh"])
+    @patch("remote.invoke", return_value=0)
+    def test_logs_do_not_sync(self, invoke, connect, sync):
+        self.assertEqual(remote.main(["logs", "--tail", "5"]), 0)
+        sync.assert_not_called()
+        invoke.assert_called_once_with(["ssh"], {"action": "logs", "run_id": "latest", "tail": 5}, None)
+
+    @patch("sync_source.run", side_effect=subprocess.CalledProcessError(1, "private"))
+    @patch("remote.invoke")
+    def test_sync_failure_stops_build(self, invoke, _):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(remote.main(["build"]), 1)
+        invoke.assert_not_called()
+        self.assertNotIn("private", errors.getvalue())
+
+    @patch("sync_source.connect", return_value=["ssh"])
+    @patch("remote.invoke", return_value=255)
+    def test_connection_loss(self, *_):
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(remote.main(["logs"]), 1)
+
+    def test_invalid_log_paths(self):
+        api = Mock()
+        for name in ("../config.ini", "/etc/passwd", "run.log", "20261227T000000000000Z/.."):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                runner.read_log(api, Path("logs"), name, 8)
+        api.check_file.assert_not_called()
+
+    def test_tail_limits(self):
+        for value in ("0", "-1", "10001"):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                remote.parse_args(["logs", "--tail", value])
+            self.assertEqual(error.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
