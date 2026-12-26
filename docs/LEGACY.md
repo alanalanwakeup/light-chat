@@ -1,6 +1,6 @@
 # LightChat 旧版行为与依赖
 
-提取基准为旧仓库 `lightchat` 的提交 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。以下业务预期取自该版本的源码，输入均为合成数据。TCP 帧已接入[独立单元测试](BUILD.md)，尚未运行客户端、服务或数据库。
+提取基准为旧仓库 `lightchat` 的提交 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。以下业务预期取自该版本的源码，输入均为合成数据。TCP 帧已接入[独立单元测试](BUILD.md)，数据库使用[隔离实例](STORAGE.md)验证，[鉴权回归](BUILD.md) 已使用三个真实服务和一个聊天节点验证。
 
 ## 提取范围
 
@@ -12,7 +12,7 @@
 | [common](../server/common/ConfigMgr.cpp) | 三个服务共用配置读取和单例，状态与聊天服务共用分布式锁 | Boost.Filesystem、Boost.PropertyTree，锁还需要 hiredis 和 Redis 的 Lua 支持 |
 | [proto](../proto/message.proto) | 统一的 gRPC 契约 | Protobuf、gRPC C++、`protoc`、`grpc_cpp_plugin` |
 
-旧版的 `server/ChatServer` 与 `server/ChatServer2` 在去除行首尾空白和空行后，手写 C++ 源码和协议一致。保留前者，节点名、地址和端口由独立配置区分。源码从原始 UTF-8 或 GBK 转为 UTF-8，统一使用 LF。相同的公共文件只保留一份。各服务的线程池、连接池实现有差别，暂时分开。
+旧版的 `server/ChatServer` 与 `server/ChatServer2` 在去除行首尾空白和空行后，手写 C++ 源码和协议一致。保留前者，节点名、地址和端口由独立配置区分。源码从原始 UTF-8 或 GBK 转为 UTF-8，统一使用 LF。相同的公共文件只保留一份。各服务保留独立的 I/O 线程池。MySQL 和 Redis 连接池已移至 `server/common`，连接按需建立，池满等待最多两秒，归还时丢弃失效连接。
 
 旧版 GateServer 和 StatusServer 的协议副本一致，二者实际使用的 `StatusService` 及其请求响应与 ChatServer 一致。但旧副本将 `TextChatMsgReq.textmsgs` 放在字段 3，聊天节点的字段 3 为 `thread_id`，字段 4 才是 `textmsgs`。统一采用聊天节点的完整定义，保留旧服务名、消息类型和字段号。未接入的 RPC 声明及消息 ID 仍留在协议中，不代表已启用相应功能。
 
@@ -20,11 +20,11 @@
 
 ## 构建和运行依赖
 
-- 三个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，构建完整服务时还需核对 Boost 版本。
-- 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为三个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。第三方头文件需能解析 `json/json.h`、`jdbc/mysql_driver.h`、`jdbc/cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
-- MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。涉及 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。隔离库、索引与合成数据留给 M2.1。
-- 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Port` 和 `StatusServer.Host/Port`。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。每个进程的工作目录应独立于远端同步目录。
-- 存储连接配置使用 `Mysql.Host/Port/User/Passwd/Schema` 和 `Redis.Host/Port/Passwd`。运行时要复核凭证处理、日志、连接异常、会话身份与会话成员权限。旧实现直接比较密码，部分查询信任请求中的 ID，gRPC 使用不加密的连接。M2.2 验证前不可用于真实账号或对外提供服务。
+- 三个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
+- 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为三个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。第三方头文件需能解析 `json/json.h`、`mysql_driver.h`、`cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
+- MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。[建表脚本](../sql/schema.sql) 包含 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。
+- 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Host/Port` 和 `StatusServer.Host/Port`。网关未指定 Host 时仅绑定回环地址。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。每个进程的工作目录应独立于远端同步目录。
+- 存储连接配置使用 `Mysql.Host/Port/User/Passwd/Schema` 和 `Redis.Host/Port/Passwd`。配置 `Mysql.Socket`、`Redis.Socket`、`StatusServer.Socket` 或 `SelfServer.RPCSocket` 后，对应连接改用 Unix socket，聊天节点仍用 `SelfServer.Host/Port` 监听客户端。测试仅用随机口令和合成数据。网关沿用旧版直接比较密码的方式，Redis 令牌没有过期时间，内部 gRPC 依赖私有目录隔离，不可用于真实账号或对外提供服务。
 
 ## TCP 帧
 
@@ -32,7 +32,7 @@
 
 [固定样本](../tests/fixtures/tcp_frames.json) 中的 `frames` 给出封帧前的 ID、正文和完整帧的十六进制预期值。输入只用于验证帧格式，不要求符合对应业务的 JSON 结构。例如 `好` 占 3 字节，1017 样本的长度为 17。不要重新格式化 JSON。
 
-`headers` 只含帧头。旧 `CSession::AsyncReadHead` 用有符号 `short` 读取消息 ID 和长度，最高位为 1 时可能绕过上限检查。当前按无符号 16 位读取两者，消息 ID 沿用 32000 的上限，正文长度允许 1 至 32000 字节。旧版没有明确拒绝空帧。考虑到当前所有消息都需要 JSON 正文，收发两端都拒绝零长度。收到非法帧头时关闭会话，不再读取正文。
+`headers` 只含帧头。旧 `CSession::AsyncReadHead` 用有符号 `short` 读取消息 ID 和长度，最高位为 1 时可能绕过上限检查。当前按无符号 16 位读取两者，消息 ID 沿用 32000 的上限，正文长度允许 1 至 32000 字节。旧版没有明确拒绝空帧。考虑到当前所有消息都需要 JSON 正文，收发两端都拒绝零长度。每个 `CSession` 独立维护一个 `StreamDecoder`，每次可交付零到多条完整消息。遇到非法帧头时关闭会话，丢弃其后字节。
 
 ## 业务样本
 
@@ -51,4 +51,23 @@
 | 历史 | 1029，线程 9 的游标为 40，后续消息 ID 为 41 至 51 | 1030 按升序返回 41 至 50，`last_message_id=50`、`load_more=true`。旧字段是 `msg_id`、`msg_content`，`unique_id` 固定为数字 0 |
 | 已读 | 会话 7 对线程 9 发送 1039，已存游标 50，请求游标 41，SQL 成功 | 1040 回显请求值 41，数据库仍为 50。若请求的 `uid` 为 8 则返回 `error=1011` |
 
-发送重试能否复用原消息 ID 取决于数据库唯一约束及非空 `unique_id`。旧实现仍可能重复推送。后续需分别验证落库与接收端合并。
+单节点实测相同的 `(thread_id, sender_id, unique_id)` 重试时复用原消息 ID，只落库一次。接收端会再次收到同一 `message_id` 的 1019 推送。`unique_id` 为 NULL 的历史记录不参与去重。客户端合并历史和推送时应核对服务端消息 ID，不能把旧版历史字段 `unique_id=0` 当成消息键。
+
+### M2.2 权限回归基线
+
+以下输入使用私聊 9（成员 7 和 8）及第三个合成账号 10。旧版预期来自处理函数和 SQL，假定存储访问成功。旧版缺少权限检查的结果仅作对照。
+
+| 输入 | 旧版行为 | 本次验收预期 |
+| --- | --- | --- |
+| 未登录发送 1025，`uid=7, thread_id=0` | 返回 7 的列表 | 1011，无列表 |
+| 7 已登录，1027 指定 `uid=8, other_id=7` | 返回私聊 9 | 1011，无会话 ID |
+| 10 发送 1029，`thread_id=9, message_id=0` | 返回 9 的历史 | 1011，无消息 |
+| 10 发送 1039，`uid=10, thread_id=9, last_read_message_id=41` | 写入游标 | 1011，无写入 |
+| 7 和 10 互为好友，7 对 10 发 1017 却指定线程 9 | 写入线程 9 | 1017，无写入或推送 |
+| 7 在同一连接用 8 的有效令牌再次登录 | 身份改成 8，旧映射可能仍在 | 拒绝换绑，连接仍属于 7 |
+
+### M2.3 单节点验收样本
+
+- 将 `tcp_frames.json` 中 1005、1023、1017、1029 的十六进制样本顺次拼接。逐字节、在任意一点分两次或一次交付时，都应按原顺序收到四个 ID 和对应原始正文。末尾帧未完整时只交付之前的完整帧，遇到非法头后终止该连接。
+- 空的私聊 9 从消息 ID 41 起。7 发给 8 一条，8 回复一条，7 再批量发九条。双方应得到 41 至 51，相同客户端 ID 可由不同发送者使用。7 重发第一条，仍应拿到 41，数据库应保留 11 行。旧版可能再次推送 1019。
+- 8 先将游标更新至 50 再提交 41，预期如上表，8 的未读数仍为 1，7 的游标不变。两人重新登录后，从 40 开始分两次读取，比较双方历史与实际落库内容。非成员 10 读取同一线程应被拒绝。
