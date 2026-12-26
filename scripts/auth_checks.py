@@ -1,0 +1,250 @@
+"""在一次性私有目录运行三个真实进程。诊断输出只在内存里做泄漏检查。"""
+
+from contextlib import ExitStack, contextmanager
+import http.client
+import json
+import os
+import secrets
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+
+
+HOST = "127.0.0.1"
+
+
+def ports():
+    with socket.socket() as gate, socket.socket() as chat:
+        for sock in (gate, chat):
+            sock.bind((HOST, 0))
+        return gate.getsockname()[1], chat.getsockname()[1]
+
+
+@contextmanager
+def backend(bin_dir, db, name, config, ready, output):
+    cwd = db.state / name
+    cwd.mkdir(mode=0o700)
+    (cwd / "config.ini").write_text(config)
+    env = dict(db.env, LD_LIBRARY_PATH=os.environ["LD_LIBRARY_PATH"])
+    proc = subprocess.Popen(["nice", "-n", "10", str(bin_dir / name)], cwd=cwd, env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    started = threading.Event()
+
+    def drain():
+        for line in proc.stdout:
+            output.append(line)
+            if line.startswith(ready):
+                started.set()
+
+    reader = threading.Thread(target=drain)
+    reader.start()
+    try:
+        if not started.wait(15) or proc.poll() is not None:
+            raise RuntimeError(f"{name} 启动失败")
+        yield
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        reader.join()
+        proc.stdout.close()
+        if proc.returncode:
+            raise RuntimeError(f"{name} 退出码 {proc.returncode}")
+
+
+def gateway(port, body):
+    client = http.client.HTTPConnection(HOST, port, timeout=12)
+    try:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        client.request("POST", "/user_login", data, {"Content-Type": "application/json"})
+        response = client.getresponse()
+        if response.status != 200:
+            raise RuntimeError("HTTP 状态异常")
+        return json.loads(response.read())
+    finally:
+        client.close()
+
+
+def frame(message, body):
+    data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode()
+    if not (0 <= message <= 32000 and 1 <= len(data) <= 32000):
+        raise ValueError("请求超出帧边界")
+    return struct.pack("!HH", message, len(data)) + data
+
+
+def receive_frame(sock):
+    def receive(length):
+        data = bytearray()
+        while len(data) < length:
+            part = sock.recv(length - len(data))
+            if not part:
+                raise RuntimeError("响应提前断开")
+            data.extend(part)
+        return data
+
+    reply, size = struct.unpack("!HH", receive(4))
+    if reply > 32000 or not 1 <= size <= 32000:
+        raise RuntimeError("响应帧头无效")
+    return reply, json.loads(receive(size))
+
+
+def response(sock, expected):
+    reply, body = receive_frame(sock)
+    if reply != expected:
+        raise RuntimeError(f"响应编号错误，预期 {expected}，收到 {reply}")
+    return body
+
+
+def request(sock, message, body):
+    sock.sendall(frame(message, body))
+    return response(sock, message + 1)
+
+
+def verify_services(db, bin_dir, log, action):
+    passed = 0
+
+    def check(label, condition):
+        nonlocal passed
+        if not condition:
+            raise RuntimeError(f"检查失败 {label}")
+        passed += 1
+        log("PASS " + label)
+
+    gate, chat = ports()
+    state = db.state
+    keys = db.keys
+    keys["user10"] = secrets.token_hex(24)
+    marker = secrets.token_hex(16)
+    db.sql(f"""
+        INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`)
+        VALUES (10,'Ten','demoten','ten@example.invalid','{keys["user10"]}','','');
+        INSERT INTO friend (self_id,friend_id) VALUES (7,10),(10,7);
+    """, "lightchat")
+    if action == "auth":
+        db.sql(f"""
+            INSERT INTO chat_message (message_id,thread_id,sender_id,recv_id,content,status)
+            VALUES (41,9,7,8,'{marker}',2);
+        """, "lightchat")
+
+    redis = f"[Redis]\nSocket={state}/redis.sock\nPasswd={keys['redis']}\n"
+    mysql = (f"[Mysql]\nSocket={state}/mysql.sock\nUser=lightchat_app\n"
+             f"Passwd={keys['app']}\nSchema=lightchat\n")
+    status = f"[StatusServer]\nSocket={state}/status.sock\n"
+    node = f"Name=node_a\nHost={HOST}\nPort={chat}\n"
+    output = []
+    sensitive = [*keys.values(), marker]
+    with ExitStack() as stack:
+        def start(name, config, ready):
+            stack.enter_context(backend(bin_dir, db, name, config, ready, output))
+
+        start("StatusServer", status + redis + "[chatservers]\nName=A\n[A]\n" + node,
+              b"StatusServer ready")
+        start("GateServer", status + mysql + f"[GateServer]\nHost={HOST}\nPort={gate}\n",
+              b"Gate Server listen")
+        if action == "auth":
+            email = "seven@example.invalid"
+            check("错误 JSON", gateway(gate, b"{") == {"error": 1001})
+            check("拒绝错误口令", gateway(gate, {"email": email, "passwd": keys["user8"]}) == {"error": 1009})
+            check("无可用节点", gateway(gate, {"email": email, "passwd": keys["user7"]}) == {"error": 1002})
+        start("ChatServer", mysql + redis + "[SelfServer]\n" + node +
+              f"RPCSocket={state}/chat.sock\n[PeerServer]\nServers=\n", b"ChatServer ready")
+
+        def connect():
+            return stack.enter_context(socket.create_connection((HOST, chat), timeout=12))
+
+        def ticket(uid, name):
+            reply = gateway(gate, {"email": name + "@example.invalid", "passwd": keys[f"user{uid}"]})
+            check(f"分配节点 {uid}", reply.get("error") == 0 and reply.get("host") == HOST
+                  and reply.get("port") == str(chat) and reply.get("uid") == uid
+                  and reply.get("token") and "pwd" not in reply and "passwd" not in reply)
+            sensitive.append(reply["token"])
+            return {"uid": uid, "token": reply["token"]}
+
+        if action == "protocol":
+            verify_protocol(db, connect, ticket, check, sensitive, log)
+        else:
+            verify_auth(db, connect, ticket, check, gate, marker, sensitive)
+    check("三个服务正常退出且输出无口令、令牌及正文",
+          all(value.encode() not in b"".join(output) for value in sensitive))
+    suite = "协议" if action == "protocol" else "鉴权"
+    log(f"{suite}集成检查通过 {passed} 项")
+
+
+def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
+    email = "seven@example.invalid"
+    client = connect()
+    check("无令牌记录", request(client, 1005, {"uid": 7, "token": marker}) == {"error": 1011})
+    seven = ticket(7, "seven")
+    check("错误令牌", request(client, 1005, {"uid": 7, "token": marker}) == {"error": 1010})
+    check("登录失败后无权读取列表",
+          request(client, 1025, {"uid": 7, "thread_id": 0}) == {"error": 1011})
+    check("拒绝空口令", gateway(gate, {"email": email, "passwd": ""}) == {"error": 1009})
+    check("拒绝错误字段类型", gateway(gate, {"email": [], "passwd": marker}) == {"error": 1001})
+    check("拒绝不存在的账号", gateway(gate, {"email": "none@example.invalid", "passwd": marker})
+          == {"error": 1009})
+    check("拒绝非对象", request(client, 1005, b"[]") == {"error": 1001})
+    login = request(client, 1005, seven)
+    check("登录与好友备注", login.get("error") == 0 and login.get("uid") == 7
+          and any(f["uid"] == 8 and f["remark"] == "甲" and f["relation_active"]
+                  for f in login.get("friend_list", [])))
+    cache = db.redis("GET ubaseinfo_7\nGET lightchatidinfo_demoseven")
+    check("登录响应和用户缓存无口令",
+          bool(cache) and all(value not in json.dumps(login) + "".join(cache) for value in sensitive))
+    eight = ticket(8, "eight")
+    check("禁止原连接换绑", request(client, 1005, eight) == {"error": 1011})
+    check("原账号心跳", request(client, 1023, {"fromuid": 7}) == {"error": 0})
+    for msg, data in [(1023, {"fromuid": 8}), (1025, {"uid": 8, "thread_id": 0}),
+                      (1027, {"uid": 8, "other_id": 7}), (1029, {"uid": 8, "thread_id": 9}),
+                      (1039, {"uid": 8, "thread_id": 9, "last_read_message_id": 41}),
+                      (1045, {"uid": 8, "friend_id": 7})]:
+        check(f"拒绝伪造身份 {msg}", request(client, msg, data) == {"error": 1011})
+    check("查询本人私聊列表",
+          [t["thread_id"] for t in request(client, 1025, {"uid": 7, "thread_id": 0})["threads"]] == [9])
+    check("获取本人私聊", request(client, 1027, {"uid": 7, "other_id": 8})["thread_id"] == 9)
+    history = {"thread_id": 9, "message_id": 0}
+    messages = request(client, 1029, history)["chat_datas"]
+    check("成员能读取历史", len(messages) == 1 and messages[0]["msg_content"] == marker)
+    outsider = connect()
+    check("第三个账号正常登录", request(outsider, 1005, ticket(10, "ten"))["error"] == 0)
+    check("好友关系返回公开资料", request(client, 1045, {"uid": 7, "friend_id": 8}).get("lightchat_id")
+          == "demoeight")
+    check("非好友不返回资料", request(outsider, 1045, {"uid": 10, "friend_id": 8})
+          == {"error": 0, "uid": 10, "friend_id": 8, "relation_active": False})
+    check("拒绝非成员历史", request(outsider, 1029, history) == {"error": 1011})
+    check("拒绝非成员已读", request(outsider, 1039, {
+        "uid": 10, "thread_id": 9, "last_read_message_id": 41}) == {"error": 1011})
+    for sock, sender, peer, label in [(client, 8, 7, "伪造发送者"), (client, 7, 10, "收件人不匹配"),
+                                      (outsider, 10, 7, "非成员发信")]:
+        data = {"thread_id": 9, "fromuid": sender, "touid": peer,
+                "text_array": [{"unique_id": "probe", "content": marker}]}
+        check("拒绝" + label, request(sock, 1017, data)["error"] == 1017)
+    check("拒绝后消息和游标未变化", db.sql("""
+        SELECT COUNT(*) FROM chat_message;
+        SELECT user_id,last_read_message_id FROM chat_thread_read_state ORDER BY user_id;
+    """, "lightchat") == ["1", "7\t0", "8\t0"])
+
+
+def run_integration(root, bin_dir, log, action):
+    try:
+        for path in (bin_dir, root / "deps/mysql8/usr"):
+            if path.resolve() != path:
+                raise RuntimeError("拒绝重定向目录")
+        scripts = {name: (root / "src" / name).read_text() for name in ("sql/schema.sql", "sql/seed.sql")}
+        with tempfile.TemporaryDirectory(dir=root, prefix=f".{action}-") as directory:
+            db = Storage(root, Path(directory), credentials())
+            with db.running(fresh=True):
+                verify_storage(db, scripts, True, False)
+                verify_services(db, bin_dir, log, action)
+        return 0
+    except RuntimeError as error:
+        log(f"集成测试失败 {error}")
+    except Exception as error:
+        # 协议库和子进程异常可能包含请求或响应内容。
+        log(f"集成测试异常 {type(error).__name__}")
+    return 5

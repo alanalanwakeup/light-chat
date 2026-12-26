@@ -106,6 +106,9 @@ def build_and_test(root, out, options, log):
         return BUILD_FAILED
     if options["action"] == "build":
         return 0
+    if options["action"] in ("auth", "protocol"):
+        return run_integration(root, out / "server", log, options["action"])
+
     # 每次运行独享报告，避免把上次成功的结果当成本次结果。
     with tempfile.TemporaryDirectory(dir=root / "tmp", prefix="ctest-") as tmp:
         report = os.path.join(tmp, "report.xml")

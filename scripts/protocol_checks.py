@@ -1,0 +1,139 @@
+"""复用鉴权检查的服务和协议客户端，核对单节点收发、持久化和重连。"""
+
+import secrets
+import struct
+import time
+
+
+def verify_protocol(db, connect, ticket, check, sensitive, log):
+    db.sql("ALTER TABLE chat_message AUTO_INCREMENT=41", "lightchat")
+
+    def login(uid):
+        credentials = ticket(uid, {7: "seven", 8: "eight", 10: "ten"}[uid])
+        sock = connect()
+        login_frame = frame(1005, credentials)
+        # 多次写入一个帧。实际 TCP 分段不确定，任意切分由离线单测验证。
+        for chunk in (login_frame[:1], login_frame[1:4], login_frame[4:8], login_frame[8:]):
+            sock.sendall(chunk)
+        reply = response(sock, 1006)
+        check(f"分段发送登录帧 {uid}", reply.get("error") == 0 and reply.get("uid") == uid)
+        return sock
+
+    def thread(sock, uid):
+        reply = request(sock, 1025, {"uid": uid, "thread_id": 0})
+        rows = reply.get("threads", [])
+        if reply.get("error") != 0 or len(rows) != 1 or rows[0]["thread_id"] != 9:
+            raise RuntimeError("未找到唯一私聊")
+        return rows[0]
+
+    def check_closed(data, label):
+        with connect() as sock:
+            sock.sendall(data)
+            try:
+                closed = sock.recv(1) == b""
+            except ConnectionResetError:
+                closed = True
+            check(label, closed)
+
+    for msg, size in [(1023, 0), (1023, 32001), (1023, 65535), (32001, 2)]:
+        check_closed(struct.pack("!HH", msg, size), f"非法帧头立即断开 {msg}/{size}")
+
+    a, b = login(7), login(8)
+    a.sendall(frame(1023, {"fromuid": 7}) + frame(1029, {"thread_id": 9, "message_id": 0}))
+    check("合并写入后先收到心跳", response(a, 1024) == {"error": 0})
+    empty = response(a, 1030)
+    check("随后收到空历史", empty.get("error") == 0 and not empty.get("chat_datas")
+          and empty.get("last_message_id") == 0 and empty.get("load_more") is False)
+
+    expected = []
+    # 序列化器可能转义中文。用独立的 ASCII 标记检查进程输出是否包含正文。
+    marker = secrets.token_hex(12)
+    sensitive.append(marker)
+
+    def send(sender, receiver, uid, ids):
+        peer = 8 if uid == 7 else 7
+        texts = [{"unique_id": "m1" if mid in (41, 42) else f"m{mid}",
+                  "content": f"{marker}合成消息🌙{mid}"} for mid in ids]
+        body = {"fromuid": uid, "touid": peer, "thread_id": 9, "text_array": texts}
+        if len(ids) > 1:
+            texts[-1]["content"] += "x" * 4096
+            check("批量请求超过单次读取缓冲区", len(frame(1017, body)) > 4096)
+        ack = request(sender, 1017, body)
+        rows = ack.get("chat_datas", [])
+        check(f"发送确认 {ids[0]} 至 {ids[-1]}",
+              ack.get("error") == 0 and ack.get("fromuid") == uid and ack.get("touid") == peer
+              and ack.get("thread_id") == 9 and len(rows) == len(ids)
+              and all(row["message_id"] == mid and row["status"] == 2 and row["chat_time"]
+                      and row["content"] == text["content"] and row["unique_id"] == text["unique_id"]
+                      for mid, text, row in zip(ids, texts, rows)))
+        check(f"在线推送与确认一致 {uid} 到 {peer}", response(receiver, 1019) == ack)
+        expected.extend((row["message_id"], uid, peer, row["unique_id"], row["content"],
+                         row["chat_time"], row["status"]) for row in rows)
+        return body
+
+    first = send(a, b, 7, [41])
+    send(b, a, 8, [42])
+    send(a, b, 7, list(range(43, 52)))
+    retry = request(a, 1017, first)
+    check("重试确认复用首条消息 ID", retry.get("error") == 0 and
+          [row["message_id"] for row in retry.get("chat_datas", [])] == [41])
+    # 旧版会再次推送。发送心跳作为有序响应的边界，不靠睡眠推断是否有推送。
+    b.sendall(frame(1023, {"fromuid": 8}))
+    msg, body = receive_frame(b)
+    if msg == 1019:
+        if body != retry:
+            raise RuntimeError("重试推送和确认不一致")
+        log("观察到重试再次推送同一消息 ID")
+        msg, body = receive_frame(b)
+    check("重试后连接可用", msg == 1024 and body == {"error": 0})
+
+    rows = db.sql("""
+        SELECT message_id,sender_id,recv_id,unique_id,content,created_at,status
+        FROM chat_message WHERE thread_id=9 ORDER BY message_id
+    """, "lightchat", "lightchat_app")
+    check("重试仅落库一次且双方同名消息键独立",
+          rows == ["\t".join(map(str, row)) for row in expected])
+    check("未读数只计算对方消息", thread(a, 7)["unread_count"] == 1
+          and thread(b, 8)["unread_count"] == 10)
+    for cursor in (50, 41):
+        mark = {"uid": 8, "thread_id": 9, "last_read_message_id": cursor}
+        check(f"已读回显 {cursor}", request(b, 1039, mark) == {"error": 0, **mark})
+        check(f"提交 {cursor} 后游标保持 50", db.sql("""
+            SELECT user_id,last_read_message_id FROM chat_thread_read_state
+            WHERE thread_id=9 ORDER BY user_id
+        """, "lightchat", "lightchat_app") == ["7\t0", "8\t50"])
+
+    a.close()
+    b.close()
+    deadline = time.monotonic() + 8
+    while db.redis("EXISTS usession_7 usession_8 uip_7 uip_8") != ["0"]:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("旧连接映射未清理")
+        time.sleep(0.05)
+
+    a, b = login(7), login(8)
+    threads = [thread(a, 7), thread(b, 8)]
+    check("重连后未读数和最新消息正确",
+          all(row["unread_count"] == 1 and row["latest_message_id"] == 51 for row in threads))
+
+    def history(sock, uid):
+        messages = []
+        cursor = 40
+        for size, last, more in [(10, 50, True), (1, 51, False), (0, 51, False)]:
+            page = request(sock, 1029, {"thread_id": 9, "message_id": cursor})
+            batch = page.get("chat_datas", [])
+            check(f"账号 {uid} 从 {cursor} 加载 {size} 条", page.get("error") == 0
+                  and page["thread_id"] == 9 and page["last_message_id"] == last
+                  and page["load_more"] is more and len(batch) == size)
+            messages.extend(batch)
+            cursor = last
+        return messages
+
+    left, right = history(a, 7), history(b, 8)
+    check("双方全部历史一致且匹配数据库", left == right and
+          [(m["msg_id"], m["sender"], m["msg_content"], m["chat_time"], m["status"], m["thread_id"])
+           for m in left] == [(mid, uid, text, stamp, status, 9)
+                              for mid, uid, _, _, text, stamp, status in expected])
+    outsider = login(10)
+    check("非成员不能读取双方历史",
+          request(outsider, 1029, {"thread_id": 9, "message_id": 0}) == {"error": 1011})

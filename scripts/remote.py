@@ -12,7 +12,9 @@ import sync_source
 def parse_args(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action, help_text in (("build", "同步并编译"), ("test", "同步、编译并执行 CTest")):
+    for action, help_text in (("build", "同步并编译"), ("test", "同步、编译并执行 CTest"),
+                              ("auth", "编译后用临时存储运行三服务鉴权回归"),
+                              ("protocol", "运行单节点协议与消息持久化验收")):
         command = commands.add_parser(action, help=help_text)
         command.add_argument("--config", choices=["Debug", "Release"], default="Debug")
         command.add_argument("--fresh", action="store_true", help="使用新的构建目录，保留已有目录")
@@ -38,6 +40,11 @@ def runner_source():
 def invoke(ssh, options, hashes):
     # 参数随标准输入发送，不拼入 Shell 命令。
     code = runner_source()
+    if options["action"] in ("auth", "protocol"):
+        for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
+            code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
+    if options["action"] == "protocol":
+        code += Path(__file__).with_name("protocol_checks.py").read_text(encoding="utf-8") + "\n"
     code += f"raise SystemExit(remote_main(sys.modules[__name__], {options!r}, {hashes!r}))\n"
     sys.stdout.flush()
     result = subprocess.run([*ssh, "python3 -IB -"], input=code.encode())
