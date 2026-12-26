@@ -1,6 +1,6 @@
 # LightChat 旧版行为与依赖
 
-提取基准为旧仓库 `lightchat` 的提交 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。以下预期取自该版本的源码，输入均为合成数据。尚未运行客户端、服务或数据库。
+提取基准为旧仓库 `lightchat` 的提交 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。以下业务预期取自该版本的源码，输入均为合成数据。TCP 帧已接入[独立单元测试](BUILD.md)，尚未运行客户端、服务或数据库。
 
 ## 提取范围
 
@@ -20,7 +20,7 @@
 
 ## 构建和运行依赖
 
-- 三个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。源码使用 `std::make_unique` 和泛型 lambda，至少需要 C++14，实际标准和依赖版本由 M1.3 确认。旧版使用了 `io_context::work` 和 Asio 内部字节序接口，需核对 Boost 版本。
+- 三个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，构建完整服务时还需核对 Boost 版本。
 - 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为三个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。第三方头文件需能解析 `json/json.h`、`jdbc/mysql_driver.h`、`jdbc/cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
 - MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。涉及 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。隔离库、索引与合成数据留给 M2.1。
 - 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Port` 和 `StatusServer.Host/Port`。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。每个进程的工作目录应独立于远端同步目录。
@@ -28,11 +28,11 @@
 
 ## TCP 帧
 
-旧客户端 `client/llfcchat/tcpmgr.cpp` 的 `TcpMgr::slot_send_data` 将消息 ID 和正文长度按大端序各写入两个字节，再原样追加正文。长度只计算 UTF-8 正文的字节数。消息编号来自同目录的 `global.h`，服务端的 `SendNode` 按同样的顺序写入。
+旧客户端 `client/llfcchat/tcpmgr.cpp` 的 `TcpMgr::slot_send_data` 将消息 ID 和正文长度按大端序各写入两个字节，再原样追加正文。长度只计算 UTF-8 正文的字节数。消息编号来自同目录的 `global.h`。服务端收发统一使用 [TcpFrame](../server/ChatServer/TcpFrame.cpp)。
 
 [固定样本](../tests/fixtures/tcp_frames.json) 中的 `frames` 给出封帧前的 ID、正文和完整帧的十六进制预期值。输入只用于验证帧格式，不要求符合对应业务的 JSON 结构。例如 `好` 占 3 字节，1017 样本的长度为 17。不要重新格式化 JSON。
 
-`headers` 只含帧头，记录 M1.3 的长度校验目标。旧 `CSession::AsyncReadHead` 对 32000 进入读正文分支，对 32001 清理会话。它用有符号 `short` 接收长度，最高位为 1 时可能绕过上限检查。32768 和 65535 的拒绝预期用于防止沿用这个缺陷，尚未验证。零长度在旧代码中没有明确的拒绝分支，需在 M1.3 确定处理规则。
+`headers` 只含帧头。旧 `CSession::AsyncReadHead` 用有符号 `short` 读取消息 ID 和长度，最高位为 1 时可能绕过上限检查。当前按无符号 16 位读取两者，消息 ID 沿用 32000 的上限，正文长度允许 1 至 32000 字节。旧版没有明确拒绝空帧。考虑到当前所有消息都需要 JSON 正文，收发两端都拒绝零长度。收到非法帧头时关闭会话，不再读取正文。
 
 ## 业务样本
 
