@@ -22,6 +22,7 @@
     }
   ],
   "headers": [
+    { "hex": "03ff0000", "length": 0, "expected": "reject" },
     { "hex": "03ff7d00", "length": 32000, "expected": "read_body" },
     { "hex": "03ff7d01", "length": 32001, "expected": "reject" },
     { "hex": "03ff8000", "length": 32768, "expected": "reject" },

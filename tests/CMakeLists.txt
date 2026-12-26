@@ -1,0 +1,42 @@
+find_package(GTest 1.12 CONFIG REQUIRED)
+include(GoogleTest)
+
+# 配置时将旧客户端样本编入测试，测试运行时不需要访问源码目录。
+set(samples "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/tcp_frames.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${samples}")
+file(READ "${samples}" json)
+set(frames "")
+set(headers "")
+
+string(JSON count LENGTH "${json}" frames)
+math(EXPR last "${count} - 1")
+foreach(i RANGE ${last})
+    string(JSON id GET "${json}" frames ${i} id)
+    string(JSON body GET "${json}" frames ${i} body)
+    string(JSON hex GET "${json}" frames ${i} hex)
+    string(APPEND frames "    {${id}, R\"sample(${body})sample\", \"${hex}\"},\n")
+endforeach()
+
+string(JSON count LENGTH "${json}" headers)
+math(EXPR last "${count} - 1")
+foreach(i RANGE ${last})
+    string(JSON hex GET "${json}" headers ${i} hex)
+    string(JSON length GET "${json}" headers ${i} length)
+    string(JSON expected GET "${json}" headers ${i} expected)
+    if(NOT expected MATCHES "^(read_body|reject)$")
+        message(FATAL_ERROR "未知的帧头预期结果 ${expected}")
+    endif()
+    string(APPEND headers "    {\"${hex}\", ${length}, \"${expected}\"},\n")
+endforeach()
+
+file(CONFIGURE OUTPUT tcp_samples.inc CONTENT [=[
+constexpr FrameSample frames[] = {
+@frames@};
+constexpr HeaderSample headers[] = {
+@headers@};
+]=] @ONLY)
+
+add_executable(tcp_frame_test unit/TcpFrameTest.cpp)
+target_include_directories(tcp_frame_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(tcp_frame_test PRIVATE lightchat_frame GTest::gtest_main)
+gtest_discover_tests(tcp_frame_test NO_PRETTY_VALUES)
