@@ -30,7 +30,7 @@ public:
 	Status Login(ServerContext* context, const LoginReq* request,
 		LoginRsp* reply) override;
 private:
-	void insertToken(int uid, std::string token);
+	bool insertToken(int uid, std::string token);
 	bool getChatServer(ChatServer& server);
 	std::unordered_map<std::string, ChatServer> _servers;
 	std::vector<std::string> _server_order;

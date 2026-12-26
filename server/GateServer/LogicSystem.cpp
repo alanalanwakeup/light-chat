@@ -1,4 +1,5 @@
 #include "LogicSystem.h"
+#include "Auth.h"
 #include "HttpConnection.h"
 #include "MysqlMgr.h"
 #include "StatusGrpcClient.h"
@@ -8,10 +9,8 @@ LogicSystem::LogicSystem() {
 		auto body_str = boost::beast::buffers_to_string(connection->_request.body().data());
 		connection->_response.set(http::field::content_type, "text/json");
 		Json::Value root;
-		Json::Reader reader;
 		Json::Value src_root;
-		bool parse_success = reader.parse(body_str, src_root);
-		if (!parse_success) {
+		if (!lightchat::ParseObject(body_str, src_root) || !lightchat::ValidLoginFields(src_root)) {
 			std::cout << "Failed to parse JSON data!" << std::endl;
 			root["error"] = ErrorCodes::Error_Json;
 			std::string jsonstr = root.toStyledString();
@@ -23,7 +22,7 @@ LogicSystem::LogicSystem() {
 		auto pwd = src_root["passwd"].asString();
 		UserInfo userInfo;
 		//查询数据库判断用户名和密码是否匹配
-		bool pwd_valid = MysqlMgr::GetInstance()->CheckPwd(email, pwd, userInfo);
+		bool pwd_valid = !email.empty() && !pwd.empty() && MysqlMgr::GetInstance()->CheckPwd(email, pwd, userInfo);
 		if (!pwd_valid) {
 			std::cout << " user pwd not match" << std::endl;
 			root["error"] = ErrorCodes::PasswdInvalid;
@@ -34,7 +33,7 @@ LogicSystem::LogicSystem() {
 
 		//查询StatusServer找到合适的连接
 		auto reply = StatusGrpcClient::GetInstance()->GetChatServer(userInfo.uid);
-		if (reply.error()) {
+		if (reply.error() || reply.token().empty() || reply.host().empty() || reply.port().empty()) {
 			std::cout << " grpc get chat server failed, error is " << reply.error()<< std::endl;
 			root["error"] = ErrorCodes::RPCFailed;
 			std::string jsonstr = root.toStyledString();

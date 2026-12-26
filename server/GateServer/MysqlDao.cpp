@@ -1,3 +1,4 @@
+#include "Auth.h"
 #include "MysqlDao.h"
 #include "ConfigMgr.h"
 MysqlDao::MysqlDao() : pool_(std::make_unique<MySqlPool>(5)) {}
@@ -24,21 +25,14 @@ bool MysqlDao::CheckPwd(const std::string& email, const std::string& pwd, UserIn
 
 		// 执行查询
 		std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
-		std::string origin_pwd = "";
-		// 遍历结果集
-		while (res->next()) {
-			origin_pwd = res->getString("pwd");
-			break;
-		}
-
-		if (pwd != origin_pwd) {
+		if (!res->next() || !lightchat::Matches(pwd, res->getString("pwd"))) {
 			return false;
 		}
 		userInfo.name = res->getString("name");
 		userInfo.email = res->getString("email");
 		userInfo.uid = res->getInt("uid");
 		userInfo.lightchat_id = res->getString("lightchat_id");
-		return true;
+		return userInfo.uid > 0;
 	}
 	catch (sql::SQLException& e) {
 		std::cerr << "MySQL error code: " << e.getErrorCode()

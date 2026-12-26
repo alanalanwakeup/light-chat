@@ -19,15 +19,19 @@ std::string generate_unique_string() {
 Status StatusServiceImpl::GetChatServer(ServerContext* context, const GetChatServerReq* request, GetChatServerRsp* reply)
 {
 	ChatServer server;
-	if (!getChatServer(server)) {
+	if (request->uid() <= 0 || !getChatServer(server)) {
+		reply->set_error(ErrorCodes::RPCFailed);
+		return Status::OK;
+	}
+	const auto token = generate_unique_string();
+	if (!insertToken(request->uid(), token)) {
 		reply->set_error(ErrorCodes::RPCFailed);
 		return Status::OK;
 	}
 	reply->set_host(server.host);
 	reply->set_port(server.port);
 	reply->set_error(ErrorCodes::Success);
-	reply->set_token(generate_unique_string());
-	insertToken(request->uid(), reply->token());
+	reply->set_token(token);
 	return Status::OK;
 }
 
@@ -154,7 +158,7 @@ Status StatusServiceImpl::Login(ServerContext* context, const LoginReq* request,
 		return Status::OK;
 	}
 
-	if (token_value != token) {
+	if (token.empty() || token_value != token) {
 		reply->set_error(ErrorCodes::TokenInvalid);
 		return Status::OK;
 	}
@@ -164,9 +168,9 @@ Status StatusServiceImpl::Login(ServerContext* context, const LoginReq* request,
 	return Status::OK;
 }
 
-void StatusServiceImpl::insertToken(int uid, std::string token)
+bool StatusServiceImpl::insertToken(int uid, std::string token)
 {
 	std::string uid_str = std::to_string(uid);
 	std::string token_key = USERTOKENPREFIX + uid_str;
-	RedisMgr::GetInstance()->Set(token_key, token);
+	return RedisMgr::GetInstance()->Set(token_key, token);
 }
