@@ -38,7 +38,7 @@ int CSession::GetUserId()
 }
 
 void CSession::Start(){
-	AsyncReadHead();
+	ReadNext();
 }
 
 void CSession::Send(std::string_view msg, std::uint16_t msgid) {
@@ -74,12 +74,12 @@ void CSession::Close() {
 	if (_b_close.exchange(true)) {
 		return;
 	}
+	std::lock_guard<std::mutex> send_lock(_send_lock);
 	boost::system::error_code ec;
 	if (_socket.is_open()) {
 		_socket.shutdown(tcp::socket::shutdown_both, ec);
 		_socket.close(ec);
 	}
-	std::lock_guard<std::mutex> send_lock(_send_lock);
 	decltype(_send_que) empty;
 	std::swap(_send_que, empty);
 }
@@ -88,77 +88,33 @@ std::shared_ptr<CSession>CSession::SharedSelf() {
 	return shared_from_this();
 }
 
-void CSession::AsyncReadBody(lightchat::frame::Header header)
-{
-	auto self = shared_from_this();
-	asyncReadFull(header.length, [self, this, header](const boost::system::error_code& ec, std::size_t bytes_transfered) {
-		try {
-			if (ec) {
-				if (_b_close.load()) {
-					return;
-				}
-				std::cout << "handle read failed, error is " << ec.message() << endl;
-				Close();
-				DealExceptionSession();
-				return;
-			}
-
-			if (bytes_transfered != header.length) {
-				std::cout << "read length not match, read [" << bytes_transfered << "] , total ["
-					<< header.length << "]" << endl;
-				Close();
-				_server->ClearSession(_session_id);
-				return;
-			}
-
+void CSession::ReadNext() {
+	std::lock_guard<std::mutex> lock(_session_mtx);
+	if (_b_close.load()) return;
+	_socket.async_read_some(boost::asio::buffer(_data),
+		[self = SharedSelf(), this](const boost::system::error_code& ec, std::size_t size) {
+			if (_b_close.load()) return;
 			if (!_server->CheckValid(_session_id)) {
 				Close();
 				return;
 			}
 
-			UpdateHeartbeat();
-			LogicSystem::GetInstance()->PostMsgToQue(std::make_shared<LogicNode>(
-				self, static_cast<short>(header.id), std::string_view(_data, header.length)));
-			AsyncReadHead();
-		}
-		catch (std::exception& e) {
-			std::cout << "Exception code is " << e.what() << endl;
-		}
-	});
-}
-
-void CSession::AsyncReadHead()
-{
-	auto self = shared_from_this();
-	asyncReadFull(lightchat::frame::kHeaderSize, [self, this](const boost::system::error_code& ec, std::size_t bytes_transfered) {
-		try {
-			if (ec) {
-				if (_b_close.load()) {
+			try {
+				const auto dispatch = [&](std::uint16_t id, std::string_view body) {
+					UpdateHeartbeat();
+					LogicSystem::GetInstance()->PostMsgToQue(
+						std::make_shared<LogicNode>(self, static_cast<short>(id), body));
+				};
+				if (_decoder.Feed(std::string_view(_data, size), dispatch) && !ec && size > 0) {
+					ReadNext();
 					return;
 				}
-				std::cout << "handle read failed, error is " << ec.message() << endl;
-				Close();
-				DealExceptionSession();
-				return;
+			} catch (const std::exception&) {
+				std::cerr << "TCP read failed" << std::endl;
 			}
-
-			if (!_server->CheckValid(_session_id)) {
-				Close();
-				return;
-			}
-
-			auto header = lightchat::frame::DecodeHeader(std::string_view(_data, bytes_transfered));
-			if (!header) {
-				Close();
-				DealExceptionSession();
-				return;
-			}
-			AsyncReadBody(*header);
-		}
-		catch (std::exception& e) {
-			std::cout << "Exception code is " << e.what() << endl;
-		}
-	});
+			Close();
+			DealExceptionSession();
+		});
 }
 
 void CSession::HandleWrite(const boost::system::error_code& error) {
@@ -183,38 +139,8 @@ void CSession::HandleWrite(const boost::system::error_code& error) {
 		}
 	}
 	catch (std::exception& e) {
-		std::cerr << "Exception code : " << e.what() << endl;
+		std::cerr << "Operation failed" << endl;
 	}
-}
-
-//读取完整长度
-void CSession::asyncReadFull(std::size_t maxLength, std::function<void(const boost::system::error_code&, std::size_t)> handler )
-{
-	asyncReadLen(0, maxLength, handler);
-}
-
-//读取指定字节数
-void CSession::asyncReadLen(std::size_t read_len, std::size_t total_len,
-	std::function<void(const boost::system::error_code&, std::size_t)> handler)
-{
-	auto self = shared_from_this();
-	_socket.async_read_some(boost::asio::buffer(_data + read_len, total_len-read_len),
-		[read_len, total_len, handler, self](const boost::system::error_code& ec, std::size_t  bytesTransfered) {
-			if (ec) {
-				// 出现错误，调用回调函数
-				handler(ec, read_len + bytesTransfered);
-				return;
-			}
-
-			if (read_len + bytesTransfered >= total_len) {
-				//长度够了就调用回调函数
-				handler(ec, read_len + bytesTransfered);
-				return;
-			}
-
-			// 没有错误，且长度不足则继续读取
-			self->asyncReadLen(read_len + bytesTransfered, total_len, handler);
-	});
 }
 
 void CSession::NotifyOffline(int uid) {

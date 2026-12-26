@@ -38,17 +38,13 @@ public:
 	//处理异常连接
 	void DealExceptionSession(bool update_count = true);
 private:
-	void AsyncReadHead();
-	void AsyncReadBody(lightchat::frame::Header header);
+	void ReadNext();
 	void WriteNext();
-	void asyncReadFull(std::size_t maxLength, std::function<void(const boost::system::error_code& , std::size_t)> handler);
-	void asyncReadLen(std::size_t  read_len, std::size_t total_len,
-		std::function<void(const boost::system::error_code&, std::size_t)> handler);
-
 	void HandleWrite(const boost::system::error_code& error);
 	tcp::socket _socket;
 	std::string _session_id;
-	char _data[lightchat::frame::kMaxBodySize];
+	char _data[4096];
+	lightchat::frame::StreamDecoder _decoder;
 	CServer* _server;
 	std::atomic_bool _b_close;
 	std::queue<std::shared_ptr<const std::string>> _send_que;
