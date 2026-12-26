@@ -2,13 +2,7 @@
 #include "const.h"
 #include "ConfigMgr.h"
 #include "DistLock.h"
-RedisMgr::RedisMgr() {
-	auto& gCfgMgr = ConfigMgr::Inst();
-	auto host = gCfgMgr["Redis"]["Host"];
-	auto port = gCfgMgr["Redis"]["Port"];
-	auto pwd = gCfgMgr["Redis"]["Passwd"];
-	_con_pool.reset(new RedisConPool(10, host.c_str(), atoi(port.c_str()), pwd.c_str()));
-}
+RedisMgr::RedisMgr() : _con_pool(std::make_unique<RedisConPool>(10)) {}
 
 RedisMgr::~RedisMgr() {
 
@@ -113,7 +107,7 @@ std::string RedisMgr::HGet(const std::string &key, const std::string &hkey)
 		return "";
 	}
 
-	if ( reply->type == REDIS_REPLY_NIL) {
+	if ( reply->type != REDIS_REPLY_STRING) {
 		freeReplyObject(reply);
 		_con_pool->returnConnection(connect);
 		return "";

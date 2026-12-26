@@ -1,15 +1,6 @@
 #include "MysqlDao.h"
 #include "ConfigMgr.h"
-MysqlDao::MysqlDao()
-{
-	auto & cfg = ConfigMgr::Inst();
-	const auto& host = cfg["Mysql"]["Host"];
-	const auto& port = cfg["Mysql"]["Port"];
-	const auto& pwd = cfg["Mysql"]["Passwd"];
-	const auto& schema = cfg["Mysql"]["Schema"];
-	const auto& user = cfg["Mysql"]["User"];
-	pool_.reset(new MySqlPool(host+":"+port, user, pwd,schema, 5));
-}
+MysqlDao::MysqlDao() : pool_(std::make_unique<MySqlPool>(5)) {}
 
 MysqlDao::~MysqlDao(){
 	pool_->Close();
@@ -28,7 +19,7 @@ bool MysqlDao::CheckPwd(const std::string& email, const std::string& pwd, UserIn
 	try {
 
 		// 准备SQL语句
-		std::unique_ptr<sql::PreparedStatement> pstmt(con->_con->prepareStatement("SELECT uid, name, email, lightchat_id, pwd FROM user WHERE email = ?"));
+		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement("SELECT uid, name, email, lightchat_id, pwd FROM user WHERE email = ?"));
 		pstmt->setString(1, email);
 
 		// 执行查询
