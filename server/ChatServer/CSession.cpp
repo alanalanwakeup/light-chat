@@ -1,7 +1,7 @@
 #include "CSession.h"
 #include "CServer.h"
 #include <iostream>
-#include <sstream>
+#include <utility>
 #include <json/json.h>
 #include <json/value.h>
 #include <json/reader.h>
@@ -10,10 +10,9 @@
 #include "ConfigMgr.h"
 
 CSession::CSession(boost::asio::io_context& io_context, CServer* server):
-	_socket(io_context), _server(server), _b_close(false),_b_head_parse(false), _user_uid(0){
+	_socket(io_context), _server(server), _b_close(false), _user_uid(0){
 	boost::uuids::uuid  a_uuid = boost::uuids::random_generator()();
 	_session_id = boost::uuids::to_string(a_uuid);
-	_recv_head_node = make_shared<MsgNode>(HEAD_TOTAL_LEN);
 	_last_heartbeat = std::time(nullptr);
 }
 CSession::~CSession() {
@@ -39,51 +38,35 @@ int CSession::GetUserId()
 }
 
 void CSession::Start(){
-	AsyncReadHead(HEAD_TOTAL_LEN);
+	AsyncReadHead();
 }
 
-void CSession::Send(std::string msg, short msgid) {
+void CSession::Send(std::string_view msg, std::uint16_t msgid) {
 	if (_b_close.load()) {
 		return;
 	}
-	std::lock_guard<std::mutex> lock(_send_lock);
-	if (_b_close.load() || !_socket.is_open()) {
-		return;
-	}
-	int send_que_size = _send_que.size();
-	if (send_que_size > MAX_SENDQUE) {
+	auto frame = lightchat::frame::Encode(msgid, msg);
+	if (!frame) {
 		return;
 	}
 
-	_send_que.push(make_shared<SendNode>(msg.c_str(), msg.length(), msgid));
-	if (send_que_size > 0) {
+	std::lock_guard<std::mutex> lock(_send_lock);
+	if (_b_close.load() || !_socket.is_open() || _send_que.size() > MAX_SENDQUE) {
 		return;
 	}
-	auto& msgnode = _send_que.front();
-	boost::asio::async_write(_socket, boost::asio::buffer(msgnode->_data, msgnode->_total_len),
-		std::bind(&CSession::HandleWrite, this, std::placeholders::_1, SharedSelf()));
+	_send_que.push(std::make_shared<const std::string>(std::move(*frame)));
+	if (_send_que.size() == 1) {
+		WriteNext();
+	}
 }
 
-void CSession::Send(char* msg, short max_length, short msgid) {
-	if (_b_close.load()) {
-		return;
-	}
-	std::lock_guard<std::mutex> lock(_send_lock);
-	if (_b_close.load() || !_socket.is_open()) {
-		return;
-	}
-	int send_que_size = _send_que.size();
-	if (send_que_size > MAX_SENDQUE) {
-		return;
-	}
-
-	_send_que.push(make_shared<SendNode>(msg, max_length, msgid));
-	if (send_que_size > 0) {
-		return;
-	}
-	auto& msgnode = _send_que.front();
-	boost::asio::async_write(_socket, boost::asio::buffer(msgnode->_data, msgnode->_total_len),
-		std::bind(&CSession::HandleWrite, this, std::placeholders::_1, SharedSelf()));
+// 调用方持有发送锁。即使 Close 清空队列，异步写入也要保留帧的所有权。
+void CSession::WriteNext() {
+	auto frame = _send_que.front();
+	boost::asio::async_write(_socket, boost::asio::buffer(*frame),
+		[self = SharedSelf(), frame](const boost::system::error_code& error, std::size_t) {
+			self->HandleWrite(error);
+		});
 }
 
 void CSession::Close() {
@@ -97,7 +80,7 @@ void CSession::Close() {
 		_socket.close(ec);
 	}
 	std::lock_guard<std::mutex> send_lock(_send_lock);
-	std::queue<shared_ptr<SendNode> > empty;
+	decltype(_send_que) empty;
 	std::swap(_send_que, empty);
 }
 
@@ -105,10 +88,10 @@ std::shared_ptr<CSession>CSession::SharedSelf() {
 	return shared_from_this();
 }
 
-void CSession::AsyncReadBody(int total_len)
+void CSession::AsyncReadBody(lightchat::frame::Header header)
 {
 	auto self = shared_from_this();
-	asyncReadFull(total_len, [self, this, total_len](const boost::system::error_code& ec, std::size_t bytes_transfered) {
+	asyncReadFull(header.length, [self, this, header](const boost::system::error_code& ec, std::size_t bytes_transfered) {
 		try {
 			if (ec) {
 				if (_b_close.load()) {
@@ -120,9 +103,9 @@ void CSession::AsyncReadBody(int total_len)
 				return;
 			}
 
-			if (bytes_transfered < total_len) {
+			if (bytes_transfered != header.length) {
 				std::cout << "read length not match, read [" << bytes_transfered << "] , total ["
-					<< total_len << "]" << endl;
+					<< header.length << "]" << endl;
 				Close();
 				_server->ClearSession(_session_id);
 				return;
@@ -133,12 +116,10 @@ void CSession::AsyncReadBody(int total_len)
 				return;
 			}
 
-			memcpy(_recv_msg_node->_data, _data, bytes_transfered);
-			_recv_msg_node->_cur_len += bytes_transfered;
-			_recv_msg_node->_data[_recv_msg_node->_total_len] = '\0';
 			UpdateHeartbeat();
-			LogicSystem::GetInstance()->PostMsgToQue(make_shared<LogicNode>(shared_from_this(), _recv_msg_node));
-			AsyncReadHead(HEAD_TOTAL_LEN);
+			LogicSystem::GetInstance()->PostMsgToQue(std::make_shared<LogicNode>(
+				self, static_cast<short>(header.id), std::string_view(_data, header.length)));
+			AsyncReadHead();
 		}
 		catch (std::exception& e) {
 			std::cout << "Exception code is " << e.what() << endl;
@@ -146,10 +127,10 @@ void CSession::AsyncReadBody(int total_len)
 	});
 }
 
-void CSession::AsyncReadHead(int total_len)
+void CSession::AsyncReadHead()
 {
 	auto self = shared_from_this();
-	asyncReadFull(HEAD_TOTAL_LEN, [self, this](const boost::system::error_code& ec, std::size_t bytes_transfered) {
+	asyncReadFull(lightchat::frame::kHeaderSize, [self, this](const boost::system::error_code& ec, std::size_t bytes_transfered) {
 		try {
 			if (ec) {
 				if (_b_close.load()) {
@@ -161,44 +142,18 @@ void CSession::AsyncReadHead(int total_len)
 				return;
 			}
 
-			if (bytes_transfered < HEAD_TOTAL_LEN) {
-				std::cout << "read length not match, read [" << bytes_transfered << "] , total ["
-					<< HEAD_TOTAL_LEN << "]" << endl;
-				Close();
-				_server->ClearSession(_session_id);
-				return;
-			}
-
 			if (!_server->CheckValid(_session_id)) {
 				Close();
 				return;
 			}
 
-			_recv_head_node->Clear();
-			memcpy(_recv_head_node->_data, _data, bytes_transfered);
-
-			short msg_id = 0;
-			memcpy(&msg_id, _recv_head_node->_data, HEAD_ID_LEN);
-			msg_id = boost::asio::detail::socket_ops::network_to_host_short(msg_id);
-			std::cout << "msg_id is " << msg_id << endl;
-			if (msg_id > MAX_LENGTH) {
-				std::cout << "invalid msg_id is " << msg_id << endl;
-				_server->ClearSession(_session_id);
+			auto header = lightchat::frame::DecodeHeader(std::string_view(_data, bytes_transfered));
+			if (!header) {
+				Close();
+				DealExceptionSession();
 				return;
 			}
-			short msg_len = 0;
-			memcpy(&msg_len, _recv_head_node->_data + HEAD_ID_LEN, HEAD_DATA_LEN);
-			msg_len = boost::asio::detail::socket_ops::network_to_host_short(msg_len);
-			std::cout << "msg_len is " << msg_len << endl;
-
-			if (msg_len > MAX_LENGTH) {
-				std::cout << "invalid data length is " << msg_len << endl;
-				_server->ClearSession(_session_id);
-				return;
-			}
-
-			_recv_msg_node = make_shared<RecvNode>(msg_len, msg_id);
-			AsyncReadBody(msg_len);
+			AsyncReadBody(*header);
 		}
 		catch (std::exception& e) {
 			std::cout << "Exception code is " << e.what() << endl;
@@ -206,7 +161,7 @@ void CSession::AsyncReadHead(int total_len)
 	});
 }
 
-void CSession::HandleWrite(const boost::system::error_code& error, std::shared_ptr<CSession> shared_self) {
+void CSession::HandleWrite(const boost::system::error_code& error) {
 	try {
 		if (!error) {
 			std::lock_guard<std::mutex> lock(_send_lock);
@@ -215,9 +170,7 @@ void CSession::HandleWrite(const boost::system::error_code& error, std::shared_p
 			}
 			_send_que.pop();
 			if (!_send_que.empty() && !_b_close.load() && _socket.is_open()) {
-				auto& msgnode = _send_que.front();
-				boost::asio::async_write(_socket, boost::asio::buffer(msgnode->_data, msgnode->_total_len),
-					std::bind(&CSession::HandleWrite, this, std::placeholders::_1, shared_self));
+				WriteNext();
 			}
 		}
 		else {
@@ -237,7 +190,6 @@ void CSession::HandleWrite(const boost::system::error_code& error, std::shared_p
 //读取完整长度
 void CSession::asyncReadFull(std::size_t maxLength, std::function<void(const boost::system::error_code&, std::size_t)> handler )
 {
-	::memset(_data, 0, MAX_LENGTH);
 	asyncReadLen(0, maxLength, handler);
 }
 
@@ -277,9 +229,8 @@ void CSession::NotifyOffline(int uid) {
 	return;
 }
 
-LogicNode::LogicNode(shared_ptr<CSession>  session,
-	shared_ptr<RecvNode> recvnode):_session(session),_recvnode(recvnode) {
-
+LogicNode::LogicNode(shared_ptr<CSession> session, short id, std::string_view body)
+	: _session(std::move(session)), _msg_id(id), _body(body) {
 }
 
 bool CSession::IsHeartbeatExpired(std::time_t& now) {

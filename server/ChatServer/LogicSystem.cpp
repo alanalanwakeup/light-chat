@@ -47,13 +47,13 @@ void LogicSystem::DealMsg() {
 		if (_b_stop ) {
 			while (!_msg_que.empty()) {
 				auto msg_node = _msg_que.front();
-				auto call_back_iter = _fun_callbacks.find(msg_node->_recvnode->_msg_id);
+				auto call_back_iter = _fun_callbacks.find(msg_node->_msg_id);
 				if (call_back_iter == _fun_callbacks.end()) {
 					_msg_que.pop();
 					continue;
 				}
-				call_back_iter->second(msg_node->_session, msg_node->_recvnode->_msg_id,
-					std::string(msg_node->_recvnode->_data, msg_node->_recvnode->_cur_len));
+				call_back_iter->second(msg_node->_session, msg_node->_msg_id,
+					msg_node->_body);
 				_msg_que.pop();
 			}
 			break;
@@ -61,14 +61,14 @@ void LogicSystem::DealMsg() {
 
 		//如果没有停服，且说明队列中有数据
 		auto msg_node = _msg_que.front();
-		auto call_back_iter = _fun_callbacks.find(msg_node->_recvnode->_msg_id);
+		auto call_back_iter = _fun_callbacks.find(msg_node->_msg_id);
 		if (call_back_iter == _fun_callbacks.end()) {
 			_msg_que.pop();
-			std::cout << "msg id [" << msg_node->_recvnode->_msg_id << "] handler not found" << std::endl;
+			std::cout << "msg id [" << msg_node->_msg_id << "] handler not found" << std::endl;
 			continue;
 		}
-		call_back_iter->second(msg_node->_session, msg_node->_recvnode->_msg_id,
-			std::string(msg_node->_recvnode->_data, msg_node->_recvnode->_cur_len));
+		call_back_iter->second(msg_node->_session, msg_node->_msg_id,
+			msg_node->_body);
 		_msg_que.pop();
 	}
 }
