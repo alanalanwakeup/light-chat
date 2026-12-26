@@ -1,0 +1,80 @@
+#include "ChatServiceImpl.h"
+#include "UserMgr.h"
+#include "CSession.h"
+#include <json/json.h>
+#include <json/value.h>
+#include <json/reader.h>
+
+ChatServiceImpl::ChatServiceImpl()
+{
+
+}
+
+Status ChatServiceImpl::NotifyTextChatMsg(::grpc::ServerContext* context,
+	const TextChatMsgReq* request, TextChatMsgRsp* reply) {
+	//查找用户是否在本服务器
+	auto touid = request->touid();
+	auto session = UserMgr::GetInstance()->GetSession(touid);
+	reply->set_error(ErrorCodes::Success);
+
+	//用户不在内存中则直接返回
+	if (session == nullptr) {
+		return Status::OK;
+	}
+
+	//在内存中则直接发送通知对方
+	Json::Value  rtvalue;
+	rtvalue["error"] = ErrorCodes::Success;
+	rtvalue["fromuid"] = request->fromuid();
+	rtvalue["touid"] = request->touid();
+	rtvalue["thread_id"] = request->thread_id();
+	//将聊天数据组织为数组
+	Json::Value text_array;
+	for (auto& msg : request->textmsgs()) {
+		Json::Value element;
+		element["content"] = msg.msgcontent();
+		element["unique_id"] = msg.unique_id();
+		element["message_id"] = msg.msg_id();
+		element["chat_time"] = msg.chat_time();
+		element["status"] = 2;
+		text_array.append(element);
+	}
+	rtvalue["chat_datas"] = text_array;
+
+	std::string return_str = rtvalue.toStyledString();
+
+	session->Send(return_str, ID_NOTIFY_TEXT_CHAT_MSG_REQ);
+	return Status::OK;
+}
+
+Status ChatServiceImpl::NotifyKickUser(::grpc::ServerContext* context,
+	const KickUserReq* request, KickUserRsp* reply)
+{
+	//查找用户是否在本服务器
+	auto uid = request->uid();
+	auto session = UserMgr::GetInstance()->GetSession(uid);
+
+	Defer defer([request, reply]() {
+		reply->set_error(ErrorCodes::Success);
+		reply->set_uid(request->uid());
+		});
+
+	//用户不在内存中则直接返回
+	if (session == nullptr) {
+		return Status::OK;
+	}
+
+	//在内存中则直接发送通知对方
+	session->NotifyOffline(uid);
+	//清除旧的连接
+	if (_p_server) {
+		_p_server->ClearSession(session->GetSessionId());
+	}
+
+	return Status::OK;
+}
+
+void ChatServiceImpl::RegisterServer(std::shared_ptr<CServer> pServer)
+{
+	_p_server = pServer;
+}

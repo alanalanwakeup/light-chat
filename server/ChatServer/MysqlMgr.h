@@ -1,0 +1,30 @@
+#pragma once
+#include "const.h"
+#include "MysqlDao.h"
+#include "Singleton.h"
+#include <vector>
+
+class MysqlMgr: public Singleton<MysqlMgr>
+{
+	friend class Singleton<MysqlMgr>;
+public:
+	~MysqlMgr();
+	std::shared_ptr<UserInfo> GetUser(int uid);
+	bool GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit=10);
+	bool GetFriendList(int self_id, std::vector<std::shared_ptr<UserInfo> >& user_info);
+	bool GetUserThreads(int64_t userId,
+		int64_t lastId,
+		int      pageSize,
+		std::vector<std::shared_ptr<ChatThreadInfo>>& threads,
+		bool& loadMore,
+		int& nextLastId);
+
+	bool CreatePrivateChat(int user1_id, int user2_id, int &thread_id);
+	std::shared_ptr<PageResult> LoadChatMsg(int threadId, int lastId, int pageSize);
+	bool AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas);
+	bool MarkThreadRead(int user_id, int thread_id, int last_read_message_id);
+	bool IsFriendActiveBothWays(int self_id, int friend_id);
+private:
+	MysqlMgr();
+	MysqlDao  _dao;
+};
