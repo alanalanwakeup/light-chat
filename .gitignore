@@ -1,0 +1,20 @@
+# 运行配置、凭证和本地数据
+config.ini
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+/data/
+/logs/
+*.log
+
+# C++ 构建目录和协议生成文件
+/build/
+/cmake-build-*/
+*.pb.cc
+*.pb.h
+.vs/
+
+# Python 同步工具
+__pycache__/
