@@ -1,0 +1,30 @@
+{
+  "frames": [
+    {
+      "id": 1005,
+      "body": "{}",
+      "hex": "03ed00027b7d"
+    },
+    {
+      "id": 1023,
+      "body": "{\"fromuid\":7}",
+      "hex": "03ff000d7b2266726f6d756964223a377d"
+    },
+    {
+      "id": 1017,
+      "body": "{\"content\":\"好\"}",
+      "hex": "03f900117b22636f6e74656e74223a22e5a5bd227d"
+    },
+    {
+      "id": 1029,
+      "body": "{\"thread_id\":9,\"message_id\":40}",
+      "hex": "0405001f7b227468726561645f6964223a392c226d6573736167655f6964223a34307d"
+    }
+  ],
+  "headers": [
+    { "hex": "03ff7d00", "length": 32000, "expected": "read_body" },
+    { "hex": "03ff7d01", "length": 32001, "expected": "reject" },
+    { "hex": "03ff8000", "length": 32768, "expected": "reject" },
+    { "hex": "03ffffff", "length": 65535, "expected": "reject" }
+  ]
+}
