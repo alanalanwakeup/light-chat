@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace {
 using lightchat::frame::DecodeHeader;
@@ -143,6 +145,103 @@ TEST(TcpFrame, BodyBytesAreCopiedVerbatim) {
     const auto frame = Encode(MSG_CHAT_LOGIN, std::string_view("a\0b", 3));
     ASSERT_TRUE(frame);
     EXPECT_EQ(*frame, FromHex("03ed0003610062"));
+}
+
+class StreamFrame : public testing::Test {
+protected:
+    using Message = std::pair<std::uint16_t, std::string>;
+    std::vector<Message> expected;
+    std::string stream;
+    std::vector<Message> delivered;
+    lightchat::frame::StreamDecoder decoder;
+
+    void SetUp() override {
+        for (const auto& sample : frames) {
+            stream += FromHex(sample.hex);
+            expected.emplace_back(sample.id, sample.body);
+        }
+    }
+
+    bool Feed(std::string_view bytes) {
+        return decoder.Feed(bytes, [this](std::uint16_t id, std::string_view body) {
+            delivered.emplace_back(id, body);
+        });
+    }
+};
+
+TEST_F(StreamFrame, DeliversCoalescedFramesInOrder) {
+    ASSERT_TRUE(Feed(stream));
+    EXPECT_TRUE(delivered == expected);
+}
+
+TEST_F(StreamFrame, HandlesEverySplitIncludingUtf8) {
+    const std::string_view all(stream);
+    for (std::size_t pos = 0; pos <= all.size(); ++pos) {
+        SCOPED_TRACE(pos);
+        delivered.clear();
+        decoder = {};
+        ASSERT_TRUE(Feed(all.substr(0, pos)));
+        std::size_t complete = 0;
+        std::size_t end = 0;
+        for (const auto& sample : frames) {
+            end += sample.hex.size() / 2;
+            if (end <= pos) ++complete;
+        }
+        ASSERT_EQ(delivered.size(), complete);
+        ASSERT_TRUE(Feed(all.substr(pos)));
+        EXPECT_TRUE(delivered == expected);
+    }
+}
+
+TEST_F(StreamFrame, AcceptsOneByteAtATime) {
+    for (const char& byte : stream) {
+        ASSERT_TRUE(Feed(std::string_view(&byte, 1)));
+    }
+    EXPECT_TRUE(delivered == expected);
+}
+
+TEST_F(StreamFrame, DoesNotDispatchTruncatedHeaderOrBody) {
+    const auto next = FromHex(frames[0].hex);
+    ASSERT_TRUE(Feed(stream + next.substr(0, 3)));
+    ASSERT_TRUE(Feed({}));
+    EXPECT_TRUE(delivered == expected);
+    ASSERT_TRUE(Feed(next.substr(3, next.size() - 4)));
+    EXPECT_TRUE(delivered == expected);
+    ASSERT_TRUE(Feed(next.substr(next.size() - 1)));
+    expected.push_back(expected.front());
+    EXPECT_TRUE(delivered == expected);
+}
+
+TEST_F(StreamFrame, InvalidHeaderStopsBeforeFollowingFrame) {
+    for (const auto* hex : {"03ff0000", "03ff7d01", "03ff8000", "03ffffff", "7d010002"}) {
+        SCOPED_TRACE(hex);
+        decoder = {};
+        delivered.clear();
+        const auto bad = FromHex(hex);
+        ASSERT_TRUE(Feed(stream + bad.substr(0, 3)));
+        EXPECT_FALSE(Feed(bad.substr(3) + stream));
+        EXPECT_FALSE(Feed(stream));
+        EXPECT_TRUE(delivered == expected);
+    }
+}
+
+TEST_F(StreamFrame, MaximumBodyFollowedByAnotherFrame) {
+    const std::string data(32000, '\0');
+    ASSERT_TRUE(Feed(FromHex("03ff7d00") + data.substr(0, 31999)));
+    ASSERT_TRUE(delivered.empty());
+    ASSERT_TRUE(Feed(data.substr(31999) + stream));
+    expected.insert(expected.begin(), Message{1023, data});
+    EXPECT_TRUE(delivered == expected);
+}
+
+TEST_F(StreamFrame, PartialFrameCannotCrossConnections) {
+    ASSERT_TRUE(Feed(stream.substr(0, 3)));
+    lightchat::frame::StreamDecoder other;
+    std::size_t count = 0;
+    ASSERT_TRUE(other.Feed(stream, [&](std::uint16_t, std::string_view) { ++count; }));
+    EXPECT_EQ(count, expected.size());
+    ASSERT_TRUE(Feed(stream.substr(3)));
+    EXPECT_TRUE(delivered == expected);
 }
 
 }  // namespace
