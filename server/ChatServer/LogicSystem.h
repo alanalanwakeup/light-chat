@@ -14,7 +14,7 @@
 #include "data.h"
 
 class CServer;
-typedef  function<void(shared_ptr<CSession>, const short &msg_id, const string &msg_data)> FunCallBack;
+typedef  function<void(shared_ptr<CSession>, int uid, const Json::Value& root)> FunCallBack;
 class LogicSystem:public Singleton<LogicSystem>
 {
 	friend class Singleton<LogicSystem>;
@@ -27,23 +27,23 @@ private:
 	LogicSystem();
 	void DealMsg();
 	void RegisterCallBacks();
-	void LoginHandler(shared_ptr<CSession> session, const short &msg_id, const string &msg_data);
-	void DealChatTextMsg(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
-	void HeartBeatHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void LoginHandler(shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void DealChatTextMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void HeartBeatHandler(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	bool GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo> &userinfo);
 	bool GetFriendApplyInfo(int to_uid, std::vector<std::shared_ptr<ApplyInfo>>& list);
 	bool GetFriendList(int self_id, std::vector<std::shared_ptr<UserInfo>> & user_list);
-	void GetUserThreadsHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void GetUserThreadsHandler(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	bool GetUserThreads(int64_t userId,
 		int64_t lastId,
 		int      pageSize,
 		std::vector<std::shared_ptr<ChatThreadInfo>>& threads,
 		bool& loadMore,
 		int& nextLastId);
-	void CreatePrivateChat(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
-	void LoadChatMsg(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
-	void MarkThreadRead(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
-	void GetFriendRelation(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data);
+	void CreatePrivateChat(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void LoadChatMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void MarkThreadRead(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void GetFriendRelation(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	std::thread _worker_thread;
 	std::queue<shared_ptr<LogicNode>> _msg_que;
 	std::mutex _mutex;

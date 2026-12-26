@@ -23,6 +23,7 @@ public:
 	std::shared_ptr<PageResult> LoadChatMsg(int threadId, int lastId, int pageSize);
 	bool AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas);
 	bool MarkThreadRead(int user_id, int thread_id, int last_read_message_id);
+	int PrivatePeer(int thread_id, int uid);
 	bool IsFriendActiveBothWays(int self_id, int friend_id);
 private:
 	MysqlMgr();

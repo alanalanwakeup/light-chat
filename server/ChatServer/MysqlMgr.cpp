@@ -52,3 +52,7 @@ bool MysqlMgr::MarkThreadRead(int user_id, int thread_id, int last_read_message_
 bool MysqlMgr::IsFriendActiveBothWays(int self_id, int friend_id) {
 	return _dao.IsFriendActiveBothWays(self_id, friend_id);
 }
+
+int MysqlMgr::PrivatePeer(int thread_id, int uid) {
+	return _dao.PrivatePeer(thread_id, uid);
+}

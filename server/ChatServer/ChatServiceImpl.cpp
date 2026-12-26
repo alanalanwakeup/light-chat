@@ -1,5 +1,6 @@
 #include "ChatServiceImpl.h"
 #include "UserMgr.h"
+#include "MysqlMgr.h"
 #include "CSession.h"
 #include <json/json.h>
 #include <json/value.h>
@@ -14,6 +15,11 @@ Status ChatServiceImpl::NotifyTextChatMsg(::grpc::ServerContext* context,
 	const TextChatMsgReq* request, TextChatMsgRsp* reply) {
 	//查找用户是否在本服务器
 	auto touid = request->touid();
+	auto from = request->fromuid();
+	if (from <= 0 || touid <= 0 || MysqlMgr::GetInstance()->PrivatePeer(request->thread_id(), from) != touid) {
+		reply->set_error(ErrorCodes::FriendRelationInvalid);
+		return Status::OK;
+	}
 	auto session = UserMgr::GetInstance()->GetSession(touid);
 	reply->set_error(ErrorCodes::Success);
 

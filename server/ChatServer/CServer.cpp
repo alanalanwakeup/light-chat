@@ -20,9 +20,11 @@ CServer::~CServer() {
 
 void CServer::HandleAccept(shared_ptr<CSession> new_session, const boost::system::error_code& error){
 	if (!error) {
+		{
+			lock_guard<mutex> lock(_mutex);
+			_sessions.emplace(new_session->GetSessionId(), new_session);
+		}
 		new_session->Start();
-		lock_guard<mutex> lock(_mutex);
-		_sessions.insert(make_pair(new_session->GetSessionId(), new_session));
 	}
 	else {
 		cout << "session accept failed, error is " << error.message() << endl;
@@ -35,6 +37,16 @@ void CServer::StartAccept() {
 	auto &io_context = AsioIOServicePool::GetInstance()->GetIOService();
 	shared_ptr<CSession> new_session = make_shared<CSession>(io_context, this);
 	_acceptor.async_accept(new_session->GetSocket(), std::bind(&CServer::HandleAccept, this, new_session, placeholders::_1));
+}
+
+bool CServer::BindSession(const std::shared_ptr<CSession>& session, int uid) {
+	lock_guard<mutex> lock(_mutex);
+	if (session->IsClosed() || !_sessions.count(session->GetSessionId()) || session->GetUserId()) {
+		return false;
+	}
+	session->SetUserId(uid);
+	UserMgr::GetInstance()->SetUserSession(uid, session);
+	return true;
 }
 
 //根据session 的id删除session，并移除用户和session的关联
@@ -52,6 +64,7 @@ void CServer::ClearSession(std::string session_id, bool update_count) {
 
 	auto uid = session->GetUserId();
 	if (uid > 0) {
+		session->SetUserId(0);
 		UserMgr::GetInstance()->RmvUserSession(uid, session_id);
 		if (update_count) {
 			auto& cfg = ConfigMgr::Inst();

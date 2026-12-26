@@ -1,3 +1,5 @@
+#include "Access.h"
+#include "Auth.h"
 #include "LogicSystem.h"
 #include "MysqlMgr.h"
 #include "const.h"
@@ -45,39 +47,36 @@ void LogicSystem::SetServer(std::shared_ptr<CServer> pserver) {
 
 void LogicSystem::DealMsg() {
 	for (;;) {
-		std::unique_lock<std::mutex> unique_lk(_mutex);
-		//判断队列为空则用条件变量阻塞等待，并释放锁
-		while (_msg_que.empty() && !_b_stop) {
-			_consume.wait(unique_lk);
-		}
+		std::unique_lock<std::mutex> lock(_mutex);
+		_consume.wait(lock, [this] { return _b_stop || !_msg_que.empty(); });
+		if (_msg_que.empty()) return;
+		auto msg = _msg_que.front();
+		_msg_que.pop();
+		lock.unlock();
 
-		//判断是否为关闭状态，把所有逻辑执行完后则退出循环
-		if (_b_stop ) {
-			while (!_msg_que.empty()) {
-				auto msg_node = _msg_que.front();
-				auto call_back_iter = _fun_callbacks.find(msg_node->_msg_id);
-				if (call_back_iter == _fun_callbacks.end()) {
-					_msg_que.pop();
-					continue;
-				}
-				call_back_iter->second(msg_node->_session, msg_node->_msg_id,
-					msg_node->_body);
-				_msg_que.pop();
-			}
-			break;
-		}
+		const auto id = msg->_msg_id;
+		const auto handler = _fun_callbacks.find(id);
+		const auto& session = msg->_session;
+		if (handler == _fun_callbacks.end() || session->IsClosed() ||
+			!_p_server->CheckValid(session->GetSessionId())) continue;
 
-		//如果没有停服，且说明队列中有数据
-		auto msg_node = _msg_que.front();
-		auto call_back_iter = _fun_callbacks.find(msg_node->_msg_id);
-		if (call_back_iter == _fun_callbacks.end()) {
-			_msg_que.pop();
-			std::cout << "msg id [" << msg_node->_msg_id << "] handler not found" << std::endl;
+		// 只解析一次。处理函数使用此连接绑定的身份，历史请求不要求客户端声明 UID。
+		const auto uid = session->GetUserId();
+		Json::Value root;
+		auto error = Error_Json;
+		if (lightchat::ParseObject(msg->_body, root)) {
+			error = lightchat::Authorize(uid, id, root, [](int thread_id, int user) {
+				return MysqlMgr::GetInstance()->PrivatePeer(thread_id, user);
+			});
+		}
+		if (error != Success) {
+			Json::Value response;
+			response["error"] = error;
+			// 所有已注册请求的响应编号均为请求编号加一。
+			session->Send(response.toStyledString(), id + 1);
 			continue;
 		}
-		call_back_iter->second(msg_node->_session, msg_node->_msg_id,
-			msg_node->_body);
-		_msg_que.pop();
+		handler->second(session, uid, root);
 	}
 }
 
@@ -105,11 +104,8 @@ void LogicSystem::RegisterCallBacks() {
 		placeholders::_1, placeholders::_2, placeholders::_3);
 }
 
-void LogicSystem::LoginHandler(shared_ptr<CSession> session, const short &msg_id, const string &msg_data) {
-	Json::Reader reader;
-	Json::Value root;
-	reader.parse(msg_data, root);
-	auto uid = root["uid"].asInt();
+void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	uid = root["uid"].asInt();
 	auto token = root["token"].asString();
 
 	Json::Value  rtvalue;
@@ -123,17 +119,8 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, const short &msg_id
 	std::string token_key = USERTOKENPREFIX + uid_str;
 	std::string token_value = "";
 	bool success = RedisMgr::GetInstance()->Get(token_key, token_value);
-	if (!success) {
-		rtvalue["error"] = ErrorCodes::UidInvalid;
-		return ;
-	}
-
-	if (token_value != token) {
-		rtvalue["error"] = ErrorCodes::TokenInvalid;
-		return ;
-	}
-
-	rtvalue["error"] = ErrorCodes::Success;
+	rtvalue["error"] = lightchat::CheckTicket(success, token, token_value);
+	if (rtvalue["error"].asInt() != Success) return;
 
 	std::string base_key = USER_BASE_INFO + uid_str;
 	auto user_info = std::make_shared<UserInfo>();
@@ -161,7 +148,7 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, const short &msg_id
 			obj["name"] = apply->_name;
 			obj["uid"] = apply->_uid;
 			obj["icon"] = apply->_icon;
-				obj["lightchat_id"] = apply->_lightchat_id;
+			obj["lightchat_id"] = apply->_lightchat_id;
 			obj["sex"] = apply->_sex;
 			obj["desc"] = apply->_desc;
 			obj["request_remark"] = apply->_request_remark;
@@ -172,7 +159,7 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, const short &msg_id
 
 	//获取好友列表
 	std::vector<std::shared_ptr<UserInfo>> friend_list;
-	bool b_friend_list = GetFriendList(uid, friend_list);
+	GetFriendList(uid, friend_list);
 	for (auto& friend_ele : friend_list) {
 		Json::Value obj;
 		obj["name"] = friend_ele->name;
@@ -192,6 +179,11 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, const short &msg_id
 		//拼接用户ip对应的key
 		auto lock_key = LOCK_PREFIX + uid_str;
 		auto identifier = RedisMgr::GetInstance()->acquireLock(lock_key, LOCK_TIME_OUT, ACQUIRE_TIME_OUT);
+		if (identifier.empty()) {
+			rtvalue.clear();
+			rtvalue["error"] = RPCFailed;
+			return;
+		}
 		//利用defer解锁
 		Defer defer2([this, identifier, lock_key]() {
 			RedisMgr::GetInstance()->releaseLock(lock_key, identifier);
@@ -228,27 +220,23 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, const short &msg_id
 			}
 		}
 
-		//session绑定用户uid
-		session->SetUserId(uid);
-		//为用户设置登录ip server的名字
-		std::string  ipkey = USERIPPREFIX + uid_str;
-		RedisMgr::GetInstance()->Set(ipkey, server_name);
-		//uid和session绑定管理,方便以后踢人操作
-		UserMgr::GetInstance()->SetUserSession(uid, session);
-		std::string  uid_session_key = USER_SESSION_PREFIX + uid_str;
-		RedisMgr::GetInstance()->Set(uid_session_key, session->GetSessionId());
+		const auto session_key = USER_SESSION_PREFIX + uid_str;
+		if (!RedisMgr::GetInstance()->Set(uid_ip_key, server_name) ||
+			!RedisMgr::GetInstance()->Set(session_key, session->GetSessionId()) ||
+			!_p_server->BindSession(session, uid)) {
+			RedisMgr::GetInstance()->Del(session_key);
+			RedisMgr::GetInstance()->Del(uid_ip_key);
+			rtvalue.clear();
+			rtvalue["error"] = RPCFailed;
+		}
 
 	}
 
 	return;
 }
 
-void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data) {
-	Json::Reader reader;
-	Json::Value root;
-	reader.parse(msg_data, root);
+void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
 
-	auto uid = root["fromuid"].asInt();
 	auto touid = root["touid"].asInt();
 
 	const Json::Value  arrays = root["text_array"];
@@ -260,8 +248,7 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, const short
 	rtvalue["touid"] = touid;
 	auto thread_id = root["thread_id"].asInt();
 	rtvalue["thread_id"] = thread_id;
-	if (uid <= 0 || touid <= 0 || uid != session->GetUserId() ||
-		!MysqlMgr::GetInstance()->IsFriendActiveBothWays(uid, touid)) {
+	if (!MysqlMgr::GetInstance()->IsFriendActiveBothWays(uid, touid)) {
 		rtvalue["error"] = ErrorCodes::FriendRelationInvalid;
 		Defer relation_defer([this, &rtvalue, session]() {
 			session->Send(rtvalue.toStyledString(), ID_TEXT_CHAT_MSG_RSP);
@@ -345,12 +332,7 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, const short
 	ChatGrpcClient::GetInstance()->NotifyTextChatMsg(to_ip_value, text_msg_req, rtvalue);
 }
 
-void LogicSystem::HeartBeatHandler(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data) {
-	Json::Reader reader;
-	Json::Value root;
-	reader.parse(msg_data, root);
-	auto uid = root["fromuid"].asInt();
-	std::cout << "receive heart beat msg, uid is " << uid << std::endl;
+void LogicSystem::HeartBeatHandler(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
 	Json::Value  rtvalue;
 	rtvalue["error"] = ErrorCodes::Success;
 	session->Send(rtvalue.toStyledString(), ID_HEARTBEAT_RSP);
@@ -393,15 +375,10 @@ bool LogicSystem::GetFriendList(int self_id, std::vector<std::shared_ptr<UserInf
 }
 
 void LogicSystem::GetUserThreadsHandler(std::shared_ptr<CSession> session,
-	const short& msg_id, const string& msg_data)
+	int uid, const Json::Value& root)
 {
 	//从数据库加chat_threads记录
-	Json::Reader reader;
-	Json::Value root;
-	reader.parse(msg_data, root);
-	auto uid = root["uid"].asInt();
 	int last_id = root["thread_id"].asInt();
-	std::cout << "get uid  threads  " << uid << std::endl;
 
 	Json::Value  rtvalue;
 	rtvalue["error"] = ErrorCodes::Success;
@@ -448,12 +425,8 @@ bool LogicSystem::GetUserThreads(int64_t userId,
 		threads, loadMore, nextLastId);
 }
 
-void LogicSystem::CreatePrivateChat(std::shared_ptr<CSession> session, const short& msg_id, const string& msg_data)
+void LogicSystem::CreatePrivateChat(std::shared_ptr<CSession> session, int uid, const Json::Value& root)
 {
-	Json::Reader reader;
-	Json::Value root;
-	reader.parse(msg_data, root);
-	auto uid = root["uid"].asInt();
 	auto other_id = root["other_id"].asInt();
 
 	Json::Value  rtvalue;
@@ -477,11 +450,8 @@ void LogicSystem::CreatePrivateChat(std::shared_ptr<CSession> session, const sho
 }
 
 void LogicSystem::LoadChatMsg(std::shared_ptr<CSession> session,
-	const short& msg_id, const string& msg_data) {
+	int uid, const Json::Value& root) {
 
-	Json::Reader reader;
-	Json::Value root;
-	reader.parse(msg_data, root);
 	auto thread_id = root["thread_id"].asInt();
 	auto message_id = root["message_id"].asInt();
 
@@ -517,9 +487,7 @@ void LogicSystem::LoadChatMsg(std::shared_ptr<CSession> session,
 
 }
 void LogicSystem::MarkThreadRead(std::shared_ptr<CSession> session,
-	const short& msg_id, const string& msg_data) {
-	Json::Reader reader;
-	Json::Value root;
+	int uid, const Json::Value& root) {
 	Json::Value rtvalue;
 	rtvalue["error"] = ErrorCodes::Success;
 
@@ -527,22 +495,11 @@ void LogicSystem::MarkThreadRead(std::shared_ptr<CSession> session,
 		session->Send(rtvalue.toStyledString(), ID_MARK_THREAD_READ_RSP);
 		});
 
-	if (!reader.parse(msg_data, root)) {
-		rtvalue["error"] = ErrorCodes::Error_Json;
-		return;
-	}
-
-	auto uid = root["uid"].asInt();
 	auto thread_id = root["thread_id"].asInt();
 	auto last_read_message_id = root["last_read_message_id"].asInt();
 	rtvalue["uid"] = uid;
 	rtvalue["thread_id"] = thread_id;
 	rtvalue["last_read_message_id"] = last_read_message_id;
-
-	if (uid <= 0 || thread_id <= 0 || last_read_message_id < 0 || uid != session->GetUserId()) {
-		rtvalue["error"] = ErrorCodes::UidInvalid;
-		return;
-	}
 
 	bool res = MysqlMgr::GetInstance()->MarkThreadRead(uid, thread_id, last_read_message_id);
 	if (!res) {
@@ -551,9 +508,7 @@ void LogicSystem::MarkThreadRead(std::shared_ptr<CSession> session,
 	}
 }
 void LogicSystem::GetFriendRelation(std::shared_ptr<CSession> session,
-	const short& msg_id, const string& msg_data) {
-	Json::Reader reader;
-	Json::Value root;
+	int uid, const Json::Value& root) {
 	Json::Value rtvalue;
 	rtvalue["error"] = ErrorCodes::Success;
 
@@ -561,22 +516,12 @@ void LogicSystem::GetFriendRelation(std::shared_ptr<CSession> session,
 		session->Send(rtvalue.toStyledString(), ID_GET_FRIEND_RELATION_RSP);
 		});
 
-	if (!reader.parse(msg_data, root)) {
-		rtvalue["error"] = ErrorCodes::Error_Json;
-		return;
-	}
-
-	auto uid = root["uid"].asInt();
 	auto friend_id = root["friend_id"].asInt();
 	rtvalue["uid"] = uid;
 	rtvalue["friend_id"] = friend_id;
 
-	if (uid <= 0 || friend_id <= 0 || uid == friend_id || uid != session->GetUserId()) {
-		rtvalue["error"] = ErrorCodes::UidInvalid;
-		return;
-	}
-
 	rtvalue["relation_active"] = MysqlMgr::GetInstance()->IsFriendActiveBothWays(uid, friend_id);
+	if (!rtvalue["relation_active"].asBool()) return;
 	auto friend_info = MysqlMgr::GetInstance()->GetUser(friend_id);
 	if (friend_info != nullptr) {
 		rtvalue["name"] = friend_info->name;

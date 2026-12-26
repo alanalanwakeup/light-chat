@@ -519,3 +519,23 @@ bool MysqlDao::IsFriendActiveBothWays(int self_id, int friend_id) {
 		return false;
 	}
 }
+
+int MysqlDao::PrivatePeer(int thread_id, int uid) {
+	auto con = pool_->getConnection();
+	if (!con) return 0;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		std::unique_ptr<sql::PreparedStatement> query(con->prepareStatement(
+			"SELECT IF(user1_id = ?, user2_id, user1_id) AS peer FROM private_chat "
+			"WHERE thread_id = ? AND (user1_id = ? OR user2_id = ?)"));
+		query->setInt(1, uid);
+		query->setInt(2, thread_id);
+		query->setInt(3, uid);
+		query->setInt(4, uid);
+		std::unique_ptr<sql::ResultSet> row(query->executeQuery());
+		return row->next() ? row->getInt("peer") : 0;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return 0;
+	}
+}

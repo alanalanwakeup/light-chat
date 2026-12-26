@@ -24,6 +24,7 @@ public:
 	tcp::socket& GetSocket();
 	std::string& GetSessionId();
 	void SetUserId(int uid);
+	bool IsClosed() const { return _b_close.load(); }
 	int GetUserId();
 	void Start();
 	void Send(std::string_view msg, std::uint16_t msgid);
@@ -52,7 +53,7 @@ private:
 	std::atomic_bool _b_close;
 	std::queue<std::shared_ptr<const std::string>> _send_que;
 	std::mutex _send_lock;
-	int _user_uid;
+	std::atomic<int> _user_uid;
 	//记录上次接受数据的时间
 	std::atomic<time_t> _last_heartbeat;
 	//session 锁

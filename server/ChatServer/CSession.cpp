@@ -251,11 +251,12 @@ void CSession::UpdateHeartbeat()
 void CSession::DealExceptionSession(bool update_count)
 {
 	auto self = shared_from_this();
-	if (_user_uid <= 0) {
+	const int uid = GetUserId();
+	if (uid <= 0) {
 		_server->ClearSession(_session_id, update_count);
 		return;
 	}
-	auto uid_str = std::to_string(_user_uid);
+	auto uid_str = std::to_string(uid);
 	auto lock_key = LOCK_PREFIX + uid_str;
 	auto identifier = RedisMgr::GetInstance()->acquireLock(lock_key, LOCK_TIME_OUT, ACQUIRE_TIME_OUT);
 	Defer defer([identifier, lock_key, self, this, update_count]() {

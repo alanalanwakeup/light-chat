@@ -12,6 +12,7 @@ class CServer:public std::enable_shared_from_this<CServer>
 public:
 	CServer(boost::asio::io_context& io_context, unsigned short port);
 	~CServer();
+	bool BindSession(const std::shared_ptr<CSession>& session, int uid);
 	void ClearSession(std::string, bool update_count = true);
 	//根据uid获取session
 	shared_ptr<CSession> GetSession(std::string);
