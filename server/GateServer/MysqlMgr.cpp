@@ -1,0 +1,12 @@
+#include "MysqlMgr.h"
+
+MysqlMgr::~MysqlMgr() {
+
+}
+
+MysqlMgr::MysqlMgr() {
+}
+
+bool MysqlMgr::CheckPwd(const std::string& email, const std::string& pwd, UserInfo& userInfo) {
+	return _dao.CheckPwd(email, pwd, userInfo);
+}
