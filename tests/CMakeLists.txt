@@ -42,6 +42,12 @@ target_link_libraries(tcp_frame_test PRIVATE lightchat_frame GTest::gtest_main)
 gtest_discover_tests(tcp_frame_test NO_PRETTY_VALUES)
 
 if(LIGHTCHAT_SERVERS)
+    add_executable(chat_node_test unit/ChatNodeTest.cpp)
+    target_compile_features(chat_node_test PRIVATE cxx_std_17)
+    target_include_directories(chat_node_test PRIVATE "${PROJECT_SOURCE_DIR}/server/ChatServer")
+    target_link_libraries(chat_node_test PRIVATE GTest::gtest_main)
+    gtest_discover_tests(chat_node_test)
+
     add_executable(access_test unit/AccessTest.cpp)
     target_link_libraries(access_test PRIVATE lightchat_access GTest::gtest_main)
     gtest_discover_tests(access_test)
