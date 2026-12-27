@@ -173,3 +173,324 @@ describe('登录后的会话', () => {
     session.close()
   })
 })
+
+const row = {
+  message_id: 41, unique_id: 'm1', content: '好', status: 2, chat_time: '2000-01-01 09:20:00',
+}
+const push = { error: 0, thread_id: 9, fromuid: 8, touid: 7, chat_datas: [row] }
+function ack(request: ReturnType<FakeSocket['last']>, id = 41) {
+  const { thread_id, fromuid, touid, text_array } = request.body
+  return { error: 0, thread_id, fromuid, touid, chat_datas: [{ ...row, ...text_array[0], message_id: id }] }
+}
+
+async function ready() {
+  const session = await connect()
+  const loading = session.conversations()
+  socket.reply(1026, page)
+  await loading
+  const messages = async () => (await session.conversations())[0].messages
+  return { session, chat: session.messaging!, messages }
+}
+
+describe('实时私聊', () => {
+  it('先缓存分页中的推送，核实会话和收发双方后才展示，批内和跨批按消息 ID 去重', async () => {
+    const session = await connect()
+    const result = session.conversations()
+    socket.reply(1019, { ...push, fromuid: 10, chat_datas: [{ ...row, message_id: 39 }] })
+    socket.reply(1019, push)
+    socket.reply(1026, page)
+    const items = await result
+    expect(items[0].messages).toEqual([{ id: 41, mine: false, text: '好', time: '09:20' }])
+    const observe = vi.fn()
+    const unsubscribe = session.messaging!.subscribe(observe)
+    const second = { ...row, message_id: 42, unique_id: 'm2' }
+    socket.reply(1019, { ...push, chat_datas: [row, second, second] })
+    socket.reply(1019, { ...push, chat_datas: [{ ...row, chat_time: '2000-01-01 09:21:00' }] })
+    expect(observe).toHaveBeenCalledTimes(2)
+    expect((await session.conversations())[0].messages.map(m => m.id)).toEqual([41, 42])
+    expect(items[0].messages).toHaveLength(1)
+    unsubscribe()
+    socket.reply(1019, { ...push, chat_datas: [{ ...row, message_id: 43 }] })
+    expect(observe).toHaveBeenCalledTimes(2)
+    session.close()
+  })
+
+  it('两条相同文本独立发送，推送和逆序 ACK 不会串入其他气泡', async () => {
+    const { chat, messages, session } = await ready()
+    const text = ' 好🌙\n第二行 '
+    expect(chat.send(9, text)).toBe(true)
+    const first = socket.last()
+    expect(first).toEqual({ id: 1017, body: {
+      thread_id: 9, fromuid: 7, touid: 8,
+      text_array: [{ unique_id: expect.stringMatching(/^[a-f0-9]{32}$/), content: text }],
+    } })
+    chat.send(9, text)
+    const second = socket.last()
+    expect(second).not.toEqual(first)
+    socket.reply(1019, { ...push, chat_datas: [{ ...row, message_id: 43 }] })
+    socket.reply(1018, ack(second, 42))
+    expect(await messages()).toMatchObject([{ state: 'sending' }, { id: 42 }, { id: 43 }])
+    socket.reply(1018, ack(first))
+    await vi.advanceTimersByTimeAsync(20000)
+    socket.reply(1024, { error: 0 })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(await messages()).toEqual([
+      { id: 41, mine: true, text, time: '09:20' }, { id: 42, mine: true, text, time: '09:20' },
+      { id: 43, mine: false, text: '好', time: '09:20' },
+    ])
+    session.close()
+  })
+
+  it('超时只影响原消息，迟到的 ACK 会撤销重试入口', async () => {
+    const { chat, messages, session } = await ready()
+    chat.send(9, '好')
+    const first = socket.last()
+    const key = first.body.text_array[0].unique_id
+    await vi.advanceTimersByTimeAsync(14999)
+    chat.send(9, '另一条')
+    socket.reply(1018, { error: 1017 })
+    expect(await messages()).toMatchObject([{ state: 'sending' }, { state: 'sending' }])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await messages()).toMatchObject([{ state: 'timeout' }, { state: 'sending' }])
+    socket.reply(1018, ack(first))
+    chat.retry(9, key)
+    expect(socket.send).toHaveBeenCalledTimes(4)
+    expect(await messages()).toMatchObject([{ id: 41 }, { state: 'sending' }])
+    expect(session.closed.aborted).toBe(false)
+    session.close()
+  })
+
+  it('重试原地复用标识和正文，重试后收到两份 ACK 也只保留一条', async () => {
+    const { chat, messages, session } = await ready()
+    chat.send(9, '好')
+    const first = socket.last()
+    const key = first.body.text_array[0].unique_id
+    chat.retry(9, key)
+    await vi.advanceTimersByTimeAsync(15000)
+    chat.retry(12, key)
+    chat.retry(9, key)
+    chat.retry(9, key)
+    expect(socket.send).toHaveBeenCalledTimes(4)
+    expect(socket.last()).toEqual(first)
+    expect(await messages()).toMatchObject([{ id: key, state: 'sending' }])
+    socket.reply(1018, ack(first))
+    socket.reply(1018, ack(first))
+    await vi.advanceTimersByTimeAsync(5000)
+    socket.reply(1024, { error: 0 })
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(await messages()).toEqual([{ id: 41, mine: true, text: '好', time: '09:20' }])
+    expect(vi.getTimerCount()).toBe(1) // 仅剩心跳
+    session.close()
+  })
+
+  it('过滤成员、会话、正文和标识不匹配的应答以及异常推送', async () => {
+    const { chat, messages, session } = await ready()
+    chat.send(9, '好')
+    const reply = ack(socket.last())
+    for (const fields of [
+      { thread_id: 10 }, { fromuid: 10 }, { touid: 10 }, { error: 1017 }, { chat_datas: {} },
+      { chat_datas: [null, { ...row, message_id: -1 }, { ...row, chat_time: 1 }, { ...row, status: 0 }] },
+    ]) {
+      socket.reply(1018, { ...reply, ...fields })
+      socket.reply(1019, { ...push, ...fields })
+    }
+    socket.reply(1018, { ...reply, chat_datas: [row, { ...reply.chat_datas[0], content: '其他' }] })
+    expect(await messages()).toMatchObject([{ state: 'sending' }])
+    socket.reply(1018, reply)
+    expect(await messages()).toMatchObject([{ id: 41 }])
+    session.close()
+  })
+
+  it('发送异常可以原文重试，连接关闭后取消定时器和订阅', async () => {
+    const { chat, messages, session } = await ready()
+    const observe = vi.fn()
+    chat.subscribe(observe)
+    socket.send.mockImplementationOnce(() => { throw new Error() })
+    chat.send(9, '好')
+    const first = socket.last()
+    const key = first.body.text_array[0].unique_id
+    expect(await messages()).toMatchObject([{ state: 'failed' }])
+    chat.retry(9, key)
+    expect(socket.last()).toEqual(first)
+    expect(await messages()).toMatchObject([{ state: 'sending' }])
+    session.close()
+    expect(vi.getTimerCount()).toBe(0)
+    chat.retry(9, key)
+    expect(chat.send(9, '其他')).toBe(false)
+    socket.reply(1018, ack(first))
+    await vi.advanceTimersByTimeAsync(16000)
+    expect(observe).toHaveBeenCalledTimes(3)
+    expect(socket.send).toHaveBeenCalledTimes(4)
+  })
+
+  it('拒绝未知会话、空白、损坏的字符和超限文本，保留边界内的多字节文本', async () => {
+    const { chat, session } = await ready()
+    expect(chat.send(10, '好')).toBe(false)
+    for (const text of [' \n\t', '\0好', '好\uD800', '好'.repeat(5001)]) {
+      expect(chat.send(9, text)).toBe(false)
+    }
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    expect(chat.send(9, '🌙'.repeat(2500))).toBe(true)
+    expect(socket.last().body.text_array[0].content).toBe('🌙'.repeat(2500))
+    session.close()
+  })
+})
+
+function historyRow(id: number, sender = 8) {
+  return { msg_id: id, sender, thread_id: 9, unique_id: 0, status: 2,
+    msg_content: row.content, chat_time: row.chat_time }
+}
+
+function history(ids: number[], more = false) {
+  return { error: 0, thread_id: 9, chat_datas: ids.map(id => historyRow(id)),
+    last_message_id: Math.max(...ids), load_more: more }
+}
+
+async function flush() {
+  await vi.advanceTimersByTimeAsync(0)
+}
+
+describe('历史和已读同步', () => {
+  it('列表快照、提前推送及乱序历史按服务端 ID 合并，未读不重复累计', async () => {
+    const session = await connect()
+    const result = session.conversations()
+    socket.reply(1019, push)
+    socket.reply(1026, { ...page, threads: [{ ...thread, latest_message_id: 42, unread_count: 1 }] })
+    expect((await result)[0].unread).toBe(1)
+    const chat = session.messaging!
+    chat.view(9)
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 9, message_id: 0 } })
+    socket.reply(1019, { ...push, chat_datas: [{ ...row, message_id: 46 }, { ...row, message_id: 43 }] })
+    socket.reply(1030, { ...history([41, 42], true), chat_datas: [historyRow(42, 7), historyRow(41)] })
+    await flush()
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 9, message_id: 42 } })
+    chat.markRead(9, 46)
+    expect(socket.last().id).toBe(1029)
+    socket.reply(1030, history([43, 45, 46]))
+    await flush()
+    const [item] = await session.conversations()
+    expect(item.sync).toBe('ready')
+    expect(item.unread).toBe(4)
+    expect(item.messages.map(m => m.id)).toEqual([41, 42, 43, 45, 46])
+    expect(item.messages[1].mine).toBe(true)
+    chat.markRead(9, 45)
+    expect(socket.last().id).toBe(1029)
+    chat.markRead(9, 46)
+    const mark = socket.last()
+    expect(mark).toEqual({ id: 1039, body: { uid: 7, thread_id: 9, last_read_message_id: 46 } })
+    socket.reply(1019, { ...push, chat_datas: [{ ...row, message_id: 50 }] })
+    socket.reply(1040, { ...mark.body, error: 0 })
+    await flush()
+    expect((await session.conversations())[0].unread).toBe(1)
+    chat.markRead(9, 50)
+    expect(socket.last().body).toEqual({ thread_id: 9, message_id: 46 })
+    socket.reply(1030, history([48, 50]))
+    await flush()
+    expect((await session.conversations())[0].unread).toBe(2)
+    chat.markRead(9, 50)
+    socket.reply(1040, { ...socket.last().body, error: 0 })
+    await flush()
+    socket.reply(1019, push)
+    expect((await session.conversations())[0].unread).toBe(0)
+    chat.view()
+    chat.view(9)
+    expect(socket.last().body).toEqual({ thread_id: 9, message_id: 50 })
+    socket.reply(1030, { error: 0, thread_id: 9, last_message_id: 50, load_more: false })
+    await flush()
+    expect((await session.conversations())[0].messages).toHaveLength(7)
+    session.close()
+  })
+
+  it('跨会话切换只缓存旧页，返回后从该会话已完成的游标续拉', async () => {
+    const session = await connect()
+    const loading = session.conversations()
+    socket.reply(1026, { ...page, threads: [thread, { ...thread, thread_id: 12, user2_id: 10 }] })
+    await loading
+    const chat = session.messaging!
+    chat.view(9)
+    chat.view(12)
+    expect(socket.last().body.thread_id).toBe(9)
+    socket.reply(1030, history([41], true))
+    await flush()
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 0 } })
+    socket.reply(1030, { ...history([44]), thread_id: 12, chat_datas: [{ ...historyRow(44, 10), thread_id: 12 }] })
+    await flush()
+    chat.markRead(9, 41)
+    expect(socket.last().id).toBe(1029)
+    chat.markRead(12, 44)
+    expect(socket.last().body.thread_id).toBe(12)
+    chat.view(9)
+    socket.reply(1040, { ...socket.last().body, error: 0 })
+    await flush()
+    expect(socket.last().body).toEqual({ thread_id: 9, message_id: 41 })
+    socket.reply(1030, history([47]))
+    await flush()
+    const items = await session.conversations()
+    expect(items.map(t => t.messages.map(m => m.id))).toEqual([[41, 47], [44]])
+    expect(items.map(t => t.unread)).toEqual([2, 0])
+    session.close()
+  })
+
+  it('历史先于 ACK 返回时只合并匹配的客户端标识，旧版数字 0 不参与匹配', async () => {
+    const { session, chat, messages } = await ready()
+    chat.send(9, '好')
+    const first = socket.last()
+    chat.send(9, '好')
+    const second = socket.last()
+    chat.view(9)
+    socket.reply(1030, { ...history([40, 41]), chat_datas: [
+      historyRow(40, 7), { ...historyRow(41, 7), client_id: first.body.text_array[0].unique_id },
+    ] })
+    await flush()
+    expect(await messages()).toHaveLength(3)
+    expect(await messages()).toContainEqual(expect.objectContaining({ id: second.body.text_array[0].unique_id }))
+    socket.reply(1018, ack(first))
+    socket.reply(1018, ack(second, 42))
+    await vi.advanceTimersByTimeAsync(16000)
+    expect((await messages()).map(m => m.id)).toEqual([40, 41, 42])
+    expect((await session.conversations())[0].unread).toBe(0)
+    session.close()
+  })
+
+  it.each([
+    { error: 1013 }, { thread_id: 12 }, { last_message_id: 50 },
+    { chat_datas: [], load_more: true, last_message_id: 0 },
+    { chat_datas: [historyRow(40), historyRow(41, 10)] },
+    { chat_datas: [{ ...historyRow(41), thread_id: 12 }] },
+    { chat_datas: [{ ...historyRow(41), msg_content: null }] },
+  ])('历史页异常时不显示半页或推进游标，允许重试（用例 %#）', async override => {
+    const { session, chat, messages } = await ready()
+    chat.view(9)
+    socket.reply(1030, { ...history([41]), ...override })
+    await flush()
+    expect((await session.conversations())[0].sync).toBe('error')
+    expect(await messages()).toHaveLength(0)
+    chat.view(9)
+    expect(socket.last().body.message_id).toBe(0)
+    socket.reply(1030, history([41]))
+    await flush()
+    expect((await session.conversations())[0].sync).toBe('ready')
+    session.close()
+  })
+
+  it.each([{ error: 1013 }, { uid: 8 }, { thread_id: 10 }, { last_read_message_id: 40 }])(
+    '拒绝异常已读回显并保留未读，重新同步后可确认（用例 %#）', async override => {
+      const { session, chat } = await ready()
+      chat.view(9)
+      socket.reply(1030, history([41]))
+      await flush()
+      chat.markRead(9, 41)
+      socket.reply(1040, { ...socket.last().body, error: 0, ...override })
+      await flush()
+      expect((await session.conversations())[0]).toMatchObject({ sync: 'readError', unread: 1 })
+      chat.view(9)
+      expect(socket.last().body.message_id).toBe(41)
+      socket.reply(1030, { ...history([]), last_message_id: 41 })
+      await flush()
+      chat.markRead(9, 41)
+      socket.reply(1040, { ...socket.last().body, error: 0 })
+      await flush()
+      expect((await session.conversations())[0].unread).toBe(0)
+      session.close()
+    })
+})
