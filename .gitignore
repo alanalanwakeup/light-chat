@@ -19,3 +19,9 @@ config.ini
 
 # Python 同步工具
 __pycache__/
+
+# 前端依赖、构建和测试产物
+/web/node_modules/
+/web/dist/
+/web/coverage/
+/web/.npmrc
