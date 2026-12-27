@@ -1,13 +1,15 @@
 # Linux 后端构建与测试
 
-[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。三服务集成测试使用 `auth` 和 `protocol` 两个命令。
+前端单独使用 `python -B scripts/remote.py web`。在真实后端上做[双账号浏览器验收](WEB.md)时，使用 `python -B scripts/remote.py browser --config Release --tunnel`。
+
+[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。三服务集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。
 
 ## 从本机运行
 
 在 Windows 仓库根目录的 PowerShell 中使用 [remote.py](../scripts/remote.py)。沿用[单向同步](SYNC.md)的 Python 3.12、SSH 身份与主机配置。当前远端已备好后端依赖、GoogleTest 1.14.0 和 CMake/CTest 3.21.7，入口依赖 CTest 的 `--output-junit` 和 `--no-tests=error`。
 
 ```powershell
-# 同步、构建并运行全部单元测试
+# 同步、构建并运行全部 C++ 单元测试
 python -B scripts/remote.py test
 $LASTEXITCODE
 
@@ -16,6 +18,9 @@ python -B scripts/remote.py auth
 
 # 两个客户端互发、重试、更新已读、重连查历史，再用第三个账号验证权限
 python -B scripts/remote.py protocol
+
+# 验证 WebSocket 升级、帧转换和双连接隔离
+python -B scripts/remote.py websocket
 
 # 只构建，或只运行匹配的用例
 python -B scripts/remote.py build
@@ -28,19 +33,21 @@ python -B scripts/remote.py test --config Release --fresh
 python -B scripts/remote.py logs --tail 30
 ```
 
-`build`、`test`、`auth` 和 `protocol` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。四条命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
+`build`、`test`、`auth`、`protocol`、`websocket` 和 `browser` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。六条命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
 
 ### 单节点集成检查
 
-[运行环境与鉴权脚本](../scripts/auth_checks.py) 使用[隔离存储依赖](STORAGE.md)，在项目根目录的 `.auth-*` 或 `.protocol-*` 临时目录启动全新 MySQL、Redis 和三个服务。它不读取或修改 `storage/`，也不把脚本、配置或凭证写入 `src/`。各服务从独立工作目录读取生成的 `config.ini`。HTTP 和 TCP 仅绑定 `127.0.0.1` 上的临时端口。数据库、Redis 和内部 gRPC 使用私有目录中的 Unix socket。
+[运行环境与鉴权脚本](../scripts/auth_checks.py) 使用[隔离存储依赖](STORAGE.md)，在项目根目录的 `.auth-*`、`.protocol-*`、`.websocket-*` 或 `.browser-*` 临时目录启动全新 MySQL、Redis 和三个服务。它不读取或修改 `storage/`，也不把脚本、配置或凭证写入 `src/`。各服务从独立工作目录读取生成的 `config.ini`。HTTP 和 TCP 仅绑定 `127.0.0.1` 上的临时端口。数据库、Redis 和内部 gRPC 使用私有目录中的 Unix socket。
 
-两套检查均使用合成账号 7、8、10，核对三个进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
+四套检查均使用合成账号，核对三个进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
 
 - `auth` 用一条预置历史记录验证 HTTP 登录、节点分配、TCP 鉴权、成员权限和错误返回。拒绝写入后，消息和游标应保持不变。
 - `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。输入和预期见[单节点样本](LEGACY.md)。
+- `websocket` 验证[浏览器消息映射和节点选择](WEBSOCKET.md)，使用两个 WebSocket 客户端检查确认、推送和断开清理。
+- `browser` 在两个隔离的浏览器上下文中检查 React 登录和联系人。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。
 - 多次写入一个 TCP 帧或一次写入多个帧，操作系统仍可能重新分段。`StreamFrame` 单测在内存中遍历固定字节流的所有切分位置，并覆盖逐字节输入、合并输入、最大正文、残缺帧、非法帧头及连接隔离。真实连接另验证非法帧头触发断开。
 
-复验 Release 时，依次运行 `python -B scripts/remote.py test --config Release`、`python -B scripts/remote.py auth --config Release` 和 `python -B scripts/remote.py protocol --config Release`。三条命令复用同一构建目录，每次集成检查都独立初始化数据。
+复验 Release 时，依次运行 `python -B scripts/remote.py test --config Release`、`python -B scripts/remote.py auth --config Release`、`python -B scripts/remote.py protocol --config Release` 和 `python -B scripts/remote.py websocket --config Release`。四条命令复用同一构建目录，每次集成检查都独立初始化数据。
 
 ### 退出码
 
