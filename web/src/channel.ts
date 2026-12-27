@@ -11,7 +11,7 @@ type Pending = {
   reject: () => void
 }
 
-// 旧协议没有请求序号。查询、建聊与修改备注共用一个队列，超时关闭连接并拒绝该连接上排队的请求。
+// 旧协议没有请求序号。查询、建聊、好友申请与修改备注共用一个队列，超时关闭连接并拒绝该连接上排队的请求。
 export class Channel {
   private readonly lifetime = new AbortController()
   private pending?: Pending

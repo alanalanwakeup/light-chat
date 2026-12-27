@@ -300,6 +300,105 @@ describe('发送与接收', () => {
   })
 })
 
+describe('提交好友申请', () => {
+  async function prepare(name = '八号') {
+    const { user, enter, client, session } = setup()
+    const searchUser = vi.fn<NonNullable<Session['searchUser']>>().mockResolvedValue({
+      kind: 'stranger', user: { id: 8, name: name || 'demoeight', publicName: name, handle: 'demoeight' },
+    })
+    const applyFriend = vi.fn<NonNullable<Session['applyFriend']>>()
+    let online = true
+    const listeners = new Set<() => void>()
+    const connection = {
+      online: () => online,
+      subscribe(listener: () => void) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    }
+    function changeOnline(value: boolean) {
+      online = value
+      act(() => listeners.forEach(fn => fn()))
+    }
+    client.login.mockResolvedValueOnce({ ...session(), searchUser, applyFriend, connection })
+    await enter()
+    await screen.findByRole('log')
+    await user.type(screen.getByLabelText('搜索会话'), 'demoeight{Enter}')
+    const dialog = await screen.findByRole('dialog', { name: '申请添加好友' })
+    const field = (name: string) => within(dialog).getByRole('textbox', { name })
+    return { user, applyFriend, changeOnline, message: field('验证消息'), remark: field('备注名') }
+  }
+
+  it('查到陌生人后预填两项，取消不提交，重新打开并清空时沿用默认值', async () => {
+    const { user, applyFriend, message, remark } = await prepare()
+    expect(message).toHaveValue('我是 测试用户')
+    expect(remark).toHaveValue('八号')
+    await user.type(remark, '临时')
+    await user.click(button('取消'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(applyFriend).not.toHaveBeenCalled()
+    await user.click(button('添加好友'))
+    expect(remark).toHaveValue('八号')
+    await user.clear(message)
+    await user.clear(remark)
+    applyFriend.mockResolvedValueOnce('sent')
+    await user.click(button('确认'))
+    expect(applyFriend).toHaveBeenCalledWith(8, '我是 测试用户', '八号')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByText('好友申请已发送')).toBeVisible()
+  })
+
+  it('没有公开名字时要求填写备注并验证两个字段的字节数', async () => {
+    const { user, applyFriend, message, remark } = await prepare('')
+    expect(remark).toHaveValue('')
+    await user.click(button('确认'))
+    expect(screen.getByRole('alert')).toHaveTextContent('请填写备注')
+    for (const [input, label] of [[remark, '备注'], [message, '验证消息']] as const) {
+      fireEvent.change(input, { target: { value: '好'.repeat(85) + 'a' } })
+      await user.click(button('确认'))
+      expect(screen.getByRole('alert')).toHaveTextContent(label + '不能超过 255 字节')
+      fireEvent.change(input, { target: { value: '好'.repeat(85) } })
+    }
+    expect(applyFriend).not.toHaveBeenCalled()
+  })
+
+  it('等待应答时禁用按钮，失败保留输入，按回车重试后才显示成功', async () => {
+    const { user, applyFriend, message, remark } = await prepare()
+    const pending = deferred<'sent'>()
+    applyFriend.mockRejectedValueOnce(new Error()).mockReturnValueOnce(pending.promise)
+    fireEvent.change(message, { target: { value: '　你好 🌙 ' } })
+    fireEvent.change(remark, { target: { value: ' 同桌 ' } })
+    await user.click(button('确认'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('申请发送失败')
+    expect(message).toHaveValue('　你好 🌙 ')
+    expect(remark).toHaveValue(' 同桌 ')
+    await user.click(message)
+    await user.keyboard('{Enter}{Enter}')
+    expect(button('发送中…')).toBeDisabled()
+    expect(button('取消')).toBeDisabled()
+    expect(applyFriend).toHaveBeenCalledTimes(2)
+    expect(applyFriend).toHaveBeenLastCalledWith(8, '你好 🌙', '同桌')
+    expect(screen.queryByText('好友申请已发送')).not.toBeInTheDocument()
+    await act(async () => pending.resolve('sent'))
+    expect(screen.getByText('好友申请已发送')).toBeVisible()
+  })
+
+  it('断线保留填写内容，重连后手动提交才提示已是好友', async () => {
+    const { user, applyFriend, changeOnline, message } = await prepare()
+    await user.type(message, '新内容')
+    changeOnline(false)
+    expect(button('确认')).toBeDisabled()
+    changeOnline(true)
+    expect(applyFriend).not.toHaveBeenCalled()
+    expect(message).toHaveValue('我是 测试用户新内容')
+    applyFriend.mockResolvedValueOnce('friends')
+    await user.click(button('确认'))
+    expect(screen.getByText('你们已经是好友')).toBeVisible()
+    expect(screen.queryByText('还不是好友')).not.toBeInTheDocument()
+    expect(screen.queryByText('好友申请已发送')).not.toBeInTheDocument()
+  })
+})
+
 describe('查找用户', () => {
   async function prepare() {
     const { user, enter, session, client } = setup()

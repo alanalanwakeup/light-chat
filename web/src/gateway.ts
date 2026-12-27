@@ -1,4 +1,4 @@
-import { remarkProblem, type Account, type ChatClient, type Conversation, type SearchResult, type Session } from './client'
+import { friendTextProblem, type Account, type ChatClient, type Conversation, type SearchResult, type Session } from './client'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -75,6 +75,7 @@ class OnlineSession implements Session {
   private attempt = 0
   private retryTimer?: number
   private loading?: Promise<readonly Conversation[]>
+  private applying = new Set<number>()
   private saving = new Map<number, Promise<void>>()
   private opening = new Map<number, Promise<number>>()
   private discovering = new Map<number, Promise<Conversation[]>>()
@@ -111,6 +112,7 @@ class OnlineSession implements Session {
     channel.closed.addEventListener('abort', () => {
       if (this.closed.aborted || this.channel !== channel) return
       if (channel.permanent) return this.close()
+      this.applying.clear()
       this.saving.clear()
       this.opening.clear()
       this.discovering.clear()
@@ -204,14 +206,37 @@ class OnlineSession implements Session {
         (user.handle.toLowerCase() !== key.toLowerCase() && !numericMatch)) throw new Error()
     if (user.id === this.uid) return { kind: 'self' }
     if (result.relation_active && this.friend(user.id)) return { kind: 'friend', id: user.id }
+    user.publicName = result.name.trim()
     return { kind: 'stranger', user }
+  }
+
+  async applyFriend(id: number, message: string, value: string): Promise<'sent' | 'friends'> {
+    const channel = this.channel
+    const applyname = message.trim()
+    const remark = value.trim()
+    if (!this.connected || channel.closed.aborted || this.applying.has(id) || id === this.uid ||
+        !Number.isInteger(id) || id <= 0 || id > 2147483647 ||
+        friendTextProblem(applyname, '验证消息') || friendTextProblem(remark)) throw new Error()
+
+    this.applying.add(id)
+    try {
+      const result = await channel.request(1009, { uid: this.uid, touid: id, applyname, remark })
+      // 旧版 1010 只有 error。若携带双方编号，也必须匹配当前申请。
+      if (channel.closed.aborted || (result.uid !== undefined && result.uid !== this.uid) ||
+          (result.touid !== undefined && result.touid !== id)) throw new Error()
+      if (result.error === 1017) return 'friends'
+      if (result.error !== 0) throw new Error()
+      return 'sent'
+    } finally {
+      if (this.channel === channel) this.applying.delete(id)
+    }
   }
 
   async updateRemark(id: number, value: string) {
     const channel = this.channel
     const remark = value.trim()
     if (this.saving.has(id) || !this.connected || channel.closed.aborted || id === this.uid ||
-        this.friend(id)?.relation !== 'active' || remarkProblem(remark)) throw new Error()
+        this.friend(id)?.relation !== 'active' || friendTextProblem(remark)) throw new Error()
 
     const save = channel.request(1041, { uid: this.uid, friend_id: id, remark }).then(result => {
       const peer = this.friend(id)

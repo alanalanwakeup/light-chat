@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from 'react'
-import { remarkProblem, type Account } from './client'
+import { friendTextProblem, type Account } from './client'
 import { Popup } from './Tools'
 
 interface RemarkMenuProps {
@@ -32,7 +32,7 @@ export function RemarkMenu({ person, online, save, onSaved }: RemarkMenuProps) {
     event.preventDefault()
     if (disabled || !input.current) return
     const value = input.current.value.trim()
-    const invalid = remarkProblem(value)
+    const invalid = friendTextProblem(value)
     if (invalid) {
       setError(invalid)
       input.current.focus()

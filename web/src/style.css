@@ -165,6 +165,38 @@ aside { background: #f7f7f8; }
 }
 .lookup-user .avatar { width: 40px; height: 40px; }
 .lookup-user strong { color: #222; font-weight: 400; font-size: 15px; }
+/* 旧版 ApplyFriend 使用 361 × 230 的窗口和两行单行输入框。 */
+.apply-action { padding: 0 14px 12px 68px; }
+.apply-action > button { font-size: 14px; color: #158f52; }
+.friend-request {
+  width: min(361px, 100% - 24px);
+  min-height: min(230px, 100dvh - 24px);
+  padding: 12px 14px;
+  border: 2px solid #f1f1f1;
+  background: #f7f7f8;
+  box-shadow: 0 6px 24px #0002;
+}
+.friend-request::backdrop { background: #0002; }
+.friend-request h4 { margin: 0 0 16px; line-height: 28px; font-weight: 400; font-size: 16px; text-align: center; }
+.friend-request label {
+  display: grid;
+  grid-template-columns: 70px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  text-align: center;
+}
+.friend-request input { height: 34px; padding: 0 8px; background: white; }
+.friend-request input:focus { outline: 1px solid #ccc; }
+.friend-request p { margin: 6px 0 0; font-size: 13px; }
+.friend-request form > div { display: flex; justify-content: center; gap: 36px; margin-top: 26px; }
+.friend-request button { width: 100px; height: 30px; font-size: 16px; border-radius: 20px; background: #f0f0f0; }
+.friend-request button[type="submit"] { color: #158f52; }
+.friend-request button:hover:enabled { background: #d2d2d2; }
+.friend-request button:disabled, .apply-action > button:disabled { opacity: .55; }
+@media (max-width: 700px) {
+  .friend-request input { font-size: 16px; }
+}
 .threads, .history { flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #adaaa9 transparent; }
 .inbox:has(.reconnecting) .threads { padding-top: 30px; }
 .thread {

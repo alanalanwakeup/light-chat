@@ -350,6 +350,72 @@ async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
 
+describe('发送好友申请', () => {
+  it('使用登录账号和原协议字段，确认后不自动建立好友或私聊', async () => {
+    const { session } = await ready()
+    const sent = session.applyFriend!(11, '　你好 🌙 ', ' 同桌　')
+    expect(socket.last()).toEqual({ id: 1009, body: { uid: 7, touid: 11, applyname: '你好 🌙', remark: '同桌' } })
+    await expect(session.applyFriend!(11, '重复', '同桌')).rejects.toThrow()
+    expect(socket.send).toHaveBeenCalledTimes(3)
+    socket.reply(1010, { error: 0 })
+    expect(await sent).toBe('sent')
+    expect(session.contacts.map(person => person.id)).toEqual([8, 10])
+    expect(await session.conversations()).toHaveLength(1)
+    session.close()
+  })
+
+  it('校验目标和单行字段，两个字段均按 UTF-8 字节数计长', async () => {
+    const { session } = await ready()
+    for (const id of [7, 0, -1, 1.2, 2147483648]) {
+      await expect(session.applyFriend!(id, '你好', '同桌')).rejects.toThrow()
+    }
+    const limit = '好'.repeat(85)
+    for (const text of ['　', 'a\nb', 'a\0b', '\uD800', limit + 'a']) {
+      await expect(session.applyFriend!(11, text, '同桌')).rejects.toThrow()
+      await expect(session.applyFriend!(11, '你好', text)).rejects.toThrow()
+    }
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    const pending = session.applyFriend!(11, limit, limit)
+    socket.reply(1010, { error: 0 })
+    expect(await pending).toBe('sent')
+    session.close()
+  })
+
+  it.each([{ error: 1014 }, { error: 1011 }, {}, { error: '0' }, { error: 0, touid: 8 },
+    { error: 0, uid: 9 }])('未收到匹配的成功应答可重试（用例 %#）', async reply => {
+    const { session } = await ready()
+    const pending = session.applyFriend!(11, '你好', '同桌')
+    socket.reply(1010, reply)
+    await expect(pending).rejects.toThrow()
+    const retry = session.applyFriend!(11, '你好', '同桌')
+    socket.reply(1010, { error: 1017 })
+    expect(await retry).toBe('friends')
+    session.close()
+  })
+
+  it('排在搜索之后发送，断线不会自动重放，重连可手动重试', async () => {
+    const { session } = await ready()
+    const search = session.searchUser!('11')
+    const sent = session.applyFriend!(11, '你好', '同桌')
+    expect(socket.last().id).toBe(1007)
+    socket.reply(1008, { error: 0, uid: 11, name: '十一号', lightchat_id: '00000008', relation_active: false })
+    await search
+    await flush()
+    expect(socket.last().id).toBe(1009)
+    socket.onclose?.()
+    await expect(sent).rejects.toThrow()
+    await expect(session.applyFriend!(11, '你好', '同桌')).rejects.toThrow()
+    await reconnect()
+    socket.reply(1026, page)
+    await flush()
+    expect(socket.last().id).toBe(1025)
+    const retry = session.applyFriend!(11, '你好', '同桌')
+    socket.reply(1010, { error: 0 })
+    expect(await retry).toBe('sent')
+    session.close()
+  })
+})
+
 describe('查找用户', () => {
   const eight = { uid: 8, name: '八号', lightchat_id: 'demoeight', sex: 2, relation_active: true, error: 0 }
 

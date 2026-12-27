@@ -48,12 +48,12 @@ export interface Messaging {
   markRead(threadId: number, through: number): void
 }
 
-// 1041 限制的是去掉首尾空白后的 UTF-8 字节数。
-export function remarkProblem(value: string) {
-  const remark = value.trim()
-  if (!remark) return '备注不能为空'
-  if (/[\0\r\n\uD800-\uDFFF]/u.test(remark)) return '备注中包含无效字符'
-  if (new TextEncoder().encode(remark).length > 255) return '备注不能超过 255 字节'
+// 1009 与 1041 使用去掉首尾空白后的单行文本，按 UTF-8 字节数计长。
+export function friendTextProblem(value: string, label: '验证消息' | '备注' = '备注') {
+  const text = value.trim()
+  if (!text) return label + '不能为空'
+  if (/[\0\r\n\uD800-\uDFFF]/u.test(text)) return label + '中包含无效字符'
+  if (new TextEncoder().encode(text).length > 255) return label + '不能超过 255 字节'
   return ''
 }
 
@@ -64,6 +64,7 @@ export type SearchResult =
   | { kind: 'stranger', user: Account }
 
 export interface Session {
+  applyFriend?(id: number, message: string, remark: string): Promise<'sent' | 'friends'>
   searchUser?(key: string): Promise<SearchResult>
   updateRemark?(friendId: number, remark: string): Promise<void>
   refreshFriend?(friendId: number): Promise<boolean>
