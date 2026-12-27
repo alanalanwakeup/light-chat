@@ -48,7 +48,7 @@ export interface Messaging {
   markRead(threadId: number, through: number): void
 }
 
-// 1009 与 1041 使用去掉首尾空白后的单行文本，按 UTF-8 字节数计长。
+// 1009、1013 与 1041 使用去掉首尾空白后的单行文本，按 UTF-8 字节数计长。
 export function friendTextProblem(value: string, label: '验证消息' | '备注' = '备注') {
   const text = value.trim()
   if (!text) return label + '不能为空'
@@ -88,6 +88,7 @@ export interface Session {
     subscribe(listener: () => void): () => void
     dismiss(): void
   }
+  approveFriend?(id: number, remark: string): Promise<void>
   applyFriend?(id: number, message: string, remark: string): Promise<'sent' | 'friends'>
   searchUser?(key: string): Promise<SearchResult>
   updateRemark?(friendId: number, remark: string): Promise<void>

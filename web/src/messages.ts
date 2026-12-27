@@ -26,6 +26,7 @@ export class TextChat implements Messaging {
   private early: Body[] = []
   // cursor 来自最后一页历史，covered 内的未读数已由会话快照或已读确认结算。
   private positions = new Map<number, { cursor: number, covered: number }>()
+  private prefetch = new Set<number>()
   private active?: number
   private seen = 0
   private needsPage = false
@@ -45,6 +46,7 @@ export class TextChat implements Messaging {
       this.listeners.clear()
       this.early = []
       this.positions.clear()
+      this.prefetch.clear()
       this.threads = undefined
     })
   }
@@ -55,6 +57,7 @@ export class TextChat implements Messaging {
 
   suspend() {
     this.online = false
+    this.prefetch.clear()
     this.early = []
     this.seen = 0
     this.needsPage = false
@@ -99,17 +102,25 @@ export class TextChat implements Messaging {
     return this.threads?.find(t => t.id === id)
   }
 
-  // 只追加已由 1026 或 1028 核实的会话。保留其他会话的游标、待确认消息和当前选择。
-  addThread(item: Conversation) {
+  // 只追加已由 1014、1015、1026 或 1028 核实的会话。保留其他会话的游标、待确认消息和当前选择。
+  addThread(item: Conversation, covered = item.latestId ?? 0) {
     if (!this.threads || !this.online || this.closed.aborted) throw new Error()
     const existing = this.threads.find(t => t.id === item.id || t.peer.id === item.peer.id)
     if (existing) {
       if (existing.id !== item.id || existing.peer.id !== item.peer.id) throw new Error()
       return
     }
-    this.positions.set(item.id, { cursor: 0, covered: item.latestId ?? 0 })
+    this.positions.set(item.id, { cursor: 0, covered })
     this.threads = [...this.threads, item]
     for (const listener of this.listeners) listener(this.threads)
+  }
+
+  acceptThread(id: number, peer: Account, read: number, entries: Entry[]) {
+    // 1014 和 1015 能先更新预览，但不能跳过两人过去的历史。已缓存的会话沿用原游标和未读快照。
+    this.addThread({ id, peer, messages: [], hasHistory: true, unread: 0 }, read)
+    this.prefetch.add(id)
+    this.merge(this.find(id)!, entries, 'history', 'loading')
+    void this.drain()
   }
 
   updatePeer(peer: Account) {
@@ -167,12 +178,15 @@ export class TextChat implements Messaging {
     if (!this.query || this.running) return
     this.running = true
     try {
-      while (this.online && this.active !== undefined && !this.closed.aborted) {
-        const id = this.active
+      while (this.online && !this.closed.aborted) {
+        // 先处理用户当前打开的会话。审批后的后台分页只补历史，不切换会话或提交已读。
+        const foreground = this.active !== undefined && (this.needsPage || this.seen > 0)
+        const id = foreground ? this.active : this.prefetch.values().next().value
+        if (id === undefined) return
         const thread = this.find(id)
         if (!thread) return
         const position = this.positions.get(id)!
-        const loading = this.needsPage
+        const loading = !foreground || this.needsPage
         this.needsPage = false
         try {
           if (loading) {
@@ -181,11 +195,15 @@ export class TextChat implements Messaging {
             if (!current || !this.online) return
             const page = historyPage(reply, thread, this.uid, position.cursor)
             position.cursor = page.last
+            if (!page.more) this.prefetch.delete(id)
             if (page.more && id === this.active) this.needsPage = true
             this.merge(current, page.entries, 'history', page.more ? 'loading' : 'ready')
           } else {
             const through = this.seen
-            if (!through || !thread.unread || thread.sync !== 'ready') return
+            if (!thread.unread || thread.sync !== 'ready') {
+              this.seen = 0
+              continue
+            }
             const body = { uid: this.uid, thread_id: id, last_read_message_id: through }
             const reply = await this.query(1039, body)
             if (reply.error !== 0 || reply.uid !== this.uid || reply.thread_id !== id ||
@@ -201,7 +219,8 @@ export class TextChat implements Messaging {
           if (!this.online) return
           const current = this.find(id)
           if (current) this.publish(current, { sync: loading ? 'error' : 'readError' })
-          if (id === this.active) return
+          this.prefetch.delete(id)
+          if (id === this.active) this.seen = 0
         }
       }
     } finally {

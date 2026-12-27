@@ -183,7 +183,7 @@ function ack(request: ReturnType<FakeSocket['last']>, id = 41) {
   return { error: 0, thread_id, fromuid, touid, chat_datas: [{ ...row, ...text_array[0], message_id: id }] }
 }
 
-async function ready(info = login) {
+async function ready(info: typeof login & Record<string, unknown> = login) {
   const session = await connect(info)
   const loading = session.conversations()
   socket.reply(1026, page)
@@ -356,6 +356,187 @@ describe('新的朋友', () => {
   const push = { error: 0, applyuid: 11, desc: '第二次', name: '十一号', lightchat_id: 'demoeleven' }
   const more = { ...login, apply_list: [eight], apply_cursor: '9007199254740993', apply_more: true }
   const last = { uid: 7, error: 0, apply_list: [other], apply_cursor: '9007199254740994', apply_more: false }
+
+  const initial = [
+    { ...historyRow(41, 11), thread_id: 12, unique_id: '', msg_content: '最新' },
+    { ...historyRow(42, 7), thread_id: 12, unique_id: '', msg_content: 'We are friends now!' },
+  ]
+  const approval = { error: 0, uid: 11, name: '十一号', lightchat_id: 'demoeleven', sex: 1, remark: '球友',
+    thread_id: 12, chat_datas: initial }
+  const loaded = { error: 0, thread_id: 12, load_more: false, last_message_id: 42,
+    chat_datas: initial.map(m => ({ ...m, unique_id: 0 })) }
+
+  it('只在审批应答后加入联系人并移除对应提示，自动建聊并合并历史，迟到的通知不覆盖结果', async () => {
+    const { session } = await ready()
+    socket.reply(1011, { ...push, applyuid: 12, name: '十二号' })
+    socket.reply(1011, push)
+    const result = session.approveFriend!(11, '　球友 ')
+    expect(socket.last()).toEqual({ id: 1013, body: { fromuid: 7, touid: 11, remark: '球友' } })
+    await expect(session.approveFriend!(11, '重复')).rejects.toThrow()
+    expect(session.contacts).toHaveLength(2)
+    expect(session.friendNotices!.current()?.sender.id).toBe(11)
+    socket.reply(1011, { ...push, desc: '最新' })
+    socket.reply(1014, approval)
+    await result
+    socket.reply(1011, push)
+    expect(session.contacts.at(-1)).toEqual({ id: 11, name: '球友', publicName: '十一号',
+      sex: 1, remark: '球友', handle: 'demoeleven', relation: 'active' })
+    expect(session.friendNotices!.current()?.sender.id).toBe(12)
+    expect(session.applications!.current().entries.map(item => [item.message, item.added]))
+      .toEqual([['第二次', false], ['最新', true]])
+    expect(await session.conversations()).toMatchObject([{ id: 9 }, {
+      id: 12, peer: { id: 11, name: '球友' }, unread: 1, latestId: 42, sync: 'loading',
+      messages: [{ id: 41, text: '最新', mine: false }, { id: 42, text: 'We are friends now!', mine: true }],
+    }])
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 0 } })
+    socket.reply(1030, loaded)
+    await flush()
+    expect((await session.conversations())[1]).toMatchObject({
+      sync: 'ready', unread: 1, messages: [{ id: 41 }, { id: 42 }],
+    })
+    await expect(session.approveFriend!(11, '重复')).rejects.toThrow()
+    expect(socket.send).toHaveBeenCalledTimes(4)
+    session.close()
+  })
+
+  it('仅有已处理的申请历史且本方没有联系人时，仍可收到新的在线申请', async () => {
+    const session = await connect({ ...login, apply_list: [{ ...other, status: 1 }] })
+    socket.reply(1011, push)
+    expect(session.friendNotices!.current()?.sender.id).toBe(11)
+    expect(session.applications!.current().entries[0]).toMatchObject({ added: false, message: '第二次' })
+    session.close()
+  })
+
+  it('单向好友恢复时复用联系人和原私聊', async () => {
+    const info = { ...login, friend_list: [{ ...login.friend_list[0], relation_active: false }],
+      apply_list: [{ ...eight, status: 0 }] }
+    const { session, chat } = await ready(info)
+    chat.view(9)
+    socket.reply(1030, history([40]))
+    await flush()
+    chat.view()
+    const reply = session.approveFriend!(8, '新备注')
+    socket.reply(1014, { ...eight, error: 0, remark: '新备注', thread_id: 9,
+      chat_datas: [{ ...initial[1], thread_id: 9 }] })
+    await reply
+    expect(session.contacts).toHaveLength(1)
+    expect(session.contacts[0]).toMatchObject({ name: '新备注', relation: 'active', publicName: '八号' })
+    const items = await session.conversations()
+    expect(items).toHaveLength(1)
+    expect(items[0].peer).toBe(session.contacts[0])
+    expect(items[0]).toMatchObject({ unread: 1, messages: [{ id: 40 }, { id: 42 }] })
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 9, message_id: 40 } })
+    socket.reply(1030, { ...history([42]), chat_datas: [{ ...initial[1], thread_id: 9, unique_id: 0 }] })
+    await flush()
+    expect((await session.conversations())[0]).toMatchObject({ unread: 1, messages: [{ id: 40 }, { id: 42 }] })
+    session.close()
+  })
+
+  it('恢复本地缺失的私聊时跳过已读计数，补齐多页历史，保留其他会话的选择和推送', async () => {
+    const { session, chat } = await ready()
+    socket.reply(1011, push)
+    const result = session.approveFriend!(11, '球友')
+    socket.reply(1014, { ...approval, chat_datas: undefined, last_read_message_id: 38 })
+    await result
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 0 } })
+    chat.view(9)
+    socket.reply(1019, { error: 0, thread_id: 12, fromuid: 11, touid: 7,
+      chat_datas: [{ ...row, message_id: 43 }] })
+    socket.reply(1030, { ...loaded, load_more: true, last_message_id: 39,
+      chat_datas: [38, 39].map(msg_id => ({ ...loaded.chat_datas[0], msg_id })) })
+    await flush()
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 9, message_id: 0 } })
+    socket.reply(1030, history([40]))
+    await flush()
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 39 } })
+    socket.reply(1030, { ...loaded, last_message_id: 43,
+      chat_datas: [...loaded.chat_datas, { ...loaded.chat_datas[0], msg_id: 43 }] })
+    await flush()
+    expect(await session.conversations()).toMatchObject([
+      { id: 9, unread: 1, sync: 'ready' },
+      { id: 12, latestId: 43, unread: 3, sync: 'ready',
+        messages: [{ id: 38 }, { id: 39 }, { id: 41 }, { id: 42 }, { id: 43 }] },
+    ])
+    chat.markRead(12, 43)
+    expect(socket.last().id).toBe(1029)
+    session.close()
+  })
+
+  it('后台历史失败保留已通过状态和初始消息，打开会话时重试', async () => {
+    const { session, chat } = await ready()
+    socket.reply(1011, push)
+    const result = session.approveFriend!(11, '球友')
+    socket.reply(1014, approval)
+    await result
+    socket.reply(1030, { error: 1013, thread_id: 12 })
+    await flush()
+    expect(session.applications!.current().entries[0].added).toBe(true)
+    expect((await session.conversations())[1]).toMatchObject({ sync: 'error', messages: [{ id: 41 }, { id: 42 }] })
+    chat.view(12)
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 0 } })
+    socket.reply(1030, loaded)
+    await flush()
+    expect((await session.conversations())[1]).toMatchObject({ sync: 'ready', unread: 1 })
+    session.close()
+  })
+
+  it('拒绝无待处理申请、非法备注及已处理的记录，公开名字为空时不拿 ID 当备注', async () => {
+    const session = await connect({ ...login, apply_list: [eight, { ...other, name: ' ' }] })
+    expect(session.applications!.current().entries[1].sender.publicName).toBe('')
+    for (const id of [7, 8, 10, 999]) await expect(session.approveFriend!(id, '同学')).rejects.toThrow()
+    for (const value of [' ', 'a\nb', 'a\0b', '好'.repeat(85) + 'a']) {
+      await expect(session.approveFriend!(11, value)).rejects.toThrow()
+    }
+    expect(socket.send).toHaveBeenCalledOnce()
+    session.close()
+  })
+
+  it.each([{ error: 1014 }, { error: 1017 }, { uid: 12 }, { remark: '其他' },
+    { lightchat_id: null }, { name: null }, { thread_id: 0 }, { thread_id: undefined },
+    { thread_id: 9, chat_datas: undefined }, { last_read_message_id: -1 },
+    { chat_datas: [{ ...initial[1], sender: 8 }] }, { chat_datas: [{ ...initial[1], thread_id: 9 }] },
+    { chat_datas: [initial[1], initial[0]] }])('失败或应答不匹配时保留申请，允许重试（用例 %#）', async invalid => {
+    const { session } = await ready()
+    socket.reply(1011, push)
+    const response = session.approveFriend!(11, '球友')
+    socket.reply(1014, { ...approval, ...invalid })
+    await expect(response).rejects.toThrow()
+    expect(session.contacts).toHaveLength(2)
+    expect(session.applications!.current().entries[0].added).toBe(false)
+    expect(session.friendNotices!.current()?.sender.id).toBe(11)
+    const retry = session.approveFriend!(11, '球友')
+    socket.reply(1014, approval)
+    await retry
+    expect(session.applications!.current().entries[0].added).toBe(true)
+    expect(session.friendNotices!.current()).toBeUndefined()
+    session.close()
+  })
+
+  it('会话列表尚未就绪时不发审批，避免成功后无法绑定私聊', async () => {
+    const session = await connect({ ...login, apply_list: [other] })
+    const result = session.approveFriend!(11, '球友')
+    const sent = socket.last().id
+    session.close()
+    await expect(result).rejects.toThrow()
+    expect(sent).toBe(1005)
+  })
+
+  it('审批时断网不自动重放，迟到的旧连接应答不更改新会话资料', async () => {
+    const { session } = await ready({ ...login, apply_list: [other] })
+    const old = socket.onmessage!
+    const result = session.approveFriend!(11, '球友')
+    socket.onclose?.()
+    await expect(result).rejects.toThrow()
+    await expect(session.approveFriend!(11, '球友')).rejects.toThrow()
+    await reconnect()
+    socket.reply(1026, page)
+    await flush()
+    old({ data: JSON.stringify({ id: 1014, body: approval }) })
+    expect(socket.send).toHaveBeenCalledTimes(2)
+    expect(session.contacts).toHaveLength(2)
+    expect(session.applications!.current().entries).toHaveLength(0)
+    session.close()
+  })
 
   it('兼容省略列表和只带登录快照的应答，同一人只保留最后的状态，忽略私人字段', async () => {
     const empty = await connect()
@@ -629,6 +810,8 @@ describe('查找用户', () => {
       socket.reply(1008, target)
       expect(await result).toMatchObject({ kind: 'stranger', user: { id: target.uid } })
     }
+    // 搜索确认已是单向时，本地旧联系人不能让申请表误显示为已通过。
+    expect(session.contacts[0].relation).toBe('inactive')
     session.close()
   })
 

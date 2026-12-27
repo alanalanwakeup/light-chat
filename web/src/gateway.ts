@@ -1,5 +1,6 @@
 import { friendTextProblem, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session } from './client'
 import { Applications } from './applications'
+import { approvalEntries } from './history'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -155,10 +156,16 @@ class OnlineSession implements Session {
       if (body.error !== 0 || (body.touid !== undefined && body.touid !== this.uid) ||
           typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || id === this.uid ||
           typeof body.desc !== 'string' || friendTextProblem(body.desc, '验证消息')) return
+      // 同一连接上迟到的 1011 不能让已通过的好友重新变成待处理。
+      const peer = this.friend(id)
+      if (this.connected && peer && peer.relation !== 'inactive' &&
+          (this.applications.hasApproval(id) ||
+           this.applications.current().entries.some(item => item.sender.id === id && item.added))) return
       const sender = profile({ uid: id, name: body.name, lightchat_id: body.lightchat_id })
       const notice = { sender, message: body.desc.trim() }
       const sex = body.sex === 1 || body.sex === 2 ? body.sex : 0
-      this.applications.receive({ sender: { ...sender, sex }, message: notice.message, added: false })
+      const publicName = typeof body.name === 'string' ? body.name.trim() : ''
+      this.applications.receive({ sender: { ...sender, publicName, sex }, message: notice.message, added: false })
       this.notices = [notice, ...this.notices.filter(item => item.sender.id !== id)]
       for (const listener of this.noticeListeners) listener()
     })
@@ -218,7 +225,9 @@ class OnlineSession implements Session {
   }
 
   private updateFriend(peer: Account) {
-    this.contacts = this.contacts.map(person => person.id === peer.id ? peer : person)
+    this.contacts = this.friend(peer.id)
+      ? this.contacts.map(person => person.id === peer.id ? peer : person)
+      : [...this.contacts, peer]
     this.messaging.updatePeer(peer)
   }
 
@@ -228,6 +237,7 @@ class OnlineSession implements Session {
     const key = value.trim()
     if (!/^[a-z0-9]{1,20}$/i.test(key)) return { kind: 'missing' }
     // 1007 的 uid 是原始搜索词。前导零可能属于另一个人的完整 LightChat ID。
+    const before = this.contacts
     const result = await channel.request(1007, { uid: key })
     if (channel.closed.aborted) throw new Error()
     if (result.error === 1011) return { kind: 'missing' }
@@ -238,7 +248,13 @@ class OnlineSession implements Session {
     if (!user.handle || user.id > 2147483647 ||
         (user.handle.toLowerCase() !== key.toLowerCase() && !numericMatch)) throw new Error()
     if (user.id === this.uid) return { kind: 'self' }
-    if (result.relation_active && this.friend(user.id)) return { kind: 'friend', id: user.id }
+    const peer = this.friend(user.id)
+    if (peer) {
+      // 查找期间到达的通过通知优先于旧的查询结果。否则以本次查到的关系为准。
+      const approved = peer.relation === 'active' && this.applications.hasApproval(user.id) && !before.includes(peer)
+      if (result.relation_active || approved) return { kind: 'friend', id: user.id }
+      if (peer.relation === 'active') this.updateFriend({ ...peer, relation: 'inactive' })
+    }
     user.publicName = result.name.trim()
     return { kind: 'stranger', user }
   }
@@ -265,6 +281,52 @@ class OnlineSession implements Session {
     }
   }
 
+  // 审批和修改备注都会更新本方的联系人，关系查询必须等这次保存结束。
+  private async trackSave(id: number, save: Promise<void>) {
+    this.saving.set(id, save)
+    try {
+      await save
+    } finally {
+      if (this.saving.get(id) === save) this.saving.delete(id)
+    }
+  }
+
+  async approveFriend(id: number, value: string) {
+    const channel = this.channel
+    const remark = value.trim()
+    const list = this.applications.current()
+    if (!this.connected || channel.closed.aborted || !this.messaging.current ||
+        this.saving.has(id) || id === this.uid ||
+        !Number.isInteger(id) || id <= 0 || id > 2147483647 || friendTextProblem(remark) ||
+        list.state !== 'ready' || !list.entries.some(item => item.sender.id === id && !item.added)) throw new Error()
+
+    const save = channel.request(1013, { fromuid: this.uid, touid: id, remark }).then(result => {
+      if (channel.closed.aborted || result.uid !== id || result.remark !== remark) throw new Error()
+      this.acceptFriend(result, id, this.uid)
+    })
+    return this.trackSave(id, save)
+  }
+
+  private acceptFriend(body: Body, applicant: number, approver: number) {
+    const id = applicant === this.uid ? approver : applicant
+    if (body.error !== 0 || typeof body.remark !== 'string' || friendTextProblem(body.remark) ||
+        typeof body.name !== 'string' || typeof body.lightchat_id !== 'string' ||
+        !body.lightchat_id.trim() || body.relation_active === false) throw new Error()
+    const peer = profile({ ...body, uid: id }, true)
+    const threadId = positive(body.thread_id)
+    const read = body.last_read_message_id
+    const through = read === undefined || read === 0 ? 0 : positive(read)
+    const entries = approvalEntries(body, threadId, this.uid, applicant, approver)
+    // 重复投递不能覆盖后来修改的备注。同一对用户再次通过会有新的确认消息编号。
+    const confirmation = entries.at(-1)?.message.id ?? 0
+    if (applicant === this.uid && this.applications.hasApproval(id, confirmation)) return
+    this.messaging.acceptThread(threadId, peer, through, entries)
+    this.updateFriend(peer)
+    this.notices = this.notices.filter(item => item.sender.id !== id)
+    this.applications.markAdded(id, confirmation)
+    for (const listener of this.noticeListeners) listener()
+  }
+
   async updateRemark(id: number, value: string) {
     const channel = this.channel
     const remark = value.trim()
@@ -278,12 +340,7 @@ class OnlineSession implements Session {
       if (result.error !== 0 || result.remark !== remark) throw new Error()
       this.updateFriend({ ...peer, remark, name: remark })
     })
-    this.saving.set(id, save)
-    try {
-      await save
-    } finally {
-      if (this.saving.get(id) === save) this.saving.delete(id)
-    }
+    return this.trackSave(id, save)
   }
 
   async refreshFriend(id: number) {

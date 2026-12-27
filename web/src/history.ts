@@ -16,6 +16,23 @@ export function liveEntry(row: Body, mine: boolean): Entry | undefined {
   if (message) return { message, key: typeof row.unique_id === 'string' ? row.unique_id : undefined }
 }
 
+// 1014 和 1015 包含相同的初始消息。最后一条由通过方发出，此前的验证消息由申请人发出。
+export function approvalEntries(body: Body, threadId: number, uid: number, applicant: number, approver: number): Entry[] {
+  const rows = body.chat_datas
+  if (rows === undefined) return []
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 2) throw new Error()
+  let previous = 0
+  return rows.map((row, index) => {
+    const sender = index === rows.length - 1 ? approver : applicant
+    if (!row || row.thread_id !== threadId || row.sender !== sender ||
+        row.status !== 2 || row.unique_id !== '') throw new Error()
+    const message = stored(row.msg_id, row.msg_content, row.chat_time, sender === uid)
+    if (!message || !message.text || message.id <= previous) throw new Error()
+    previous = message.id
+    return { message }
+  })
+}
+
 // 整页通过校验后才推进历史游标。实时推送和发送确认都不能替代历史分页。
 export function historyPage(body: Body, thread: Conversation, uid: number, cursor: number) {
   const rows = body.chat_datas === undefined ? [] : body.chat_datas
