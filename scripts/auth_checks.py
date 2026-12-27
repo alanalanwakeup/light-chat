@@ -520,10 +520,10 @@ def verify_auth(db, connect, ticket, check, gate, file_port, marker, sensitive):
         SELECT user_id,last_read_message_id FROM chat_thread_read_state WHERE thread_id=9 ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
 
-    verify_avatar(db, client, outsider, seven, file_port, connect, ticket, check, sensitive)
+    verify_avatar(db, client, outsider, seven, eight, file_port, connect, ticket, check, sensitive)
 
 
-def verify_avatar(db, client, other, login, port, connect, ticket, check, sensitive):
+def verify_avatar(db, client, other, login, friend, port, connect, ticket, check, sensitive):
     def png(width, height):
         def chunk(tag, data):
             return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
@@ -561,6 +561,24 @@ def verify_avatar(db, client, other, login, port, connect, ticket, check, sensit
               "file_size": (directory / (file_id + ".png")).stat().st_size}
           and (directory / (file_id + ".png")).read_bytes()[:24].endswith(struct.pack(">II", 512, 512)))
 
+    def download(viewer=login, target=file_id, etag=None):
+        headers = {"X-LightChat-Uid": str(viewer["uid"]), "Authorization": "Bearer " + viewer["token"]} if viewer else {}
+        if etag:
+            headers["If-None-Match"] = etag
+        client = http.client.HTTPConnection(HOST, port, timeout=12)
+        try:
+            client.request("GET", "/media/get?file_id=" + target, headers=headers)
+            response = client.getresponse()
+            return response.status, response.read(), response.headers
+        finally:
+            client.close()
+
+    check("未绑定的上传不能下载，拒绝无效头像编号",
+          download()[0] == 404 and download(target="file_123")[0] == 400
+          and download(target=file_id + "&extra=1")[0] == 400)
+    check("头像下载需要匹配账号的登录票据", download(None)[0] == 401
+          and download({**login, "uid": 8})[0] == 401 and download({**login, "token": "invalid"})[0] == 401)
+
     def save(icon=url):
         return request(client, 1037, {"uid": 7, "icon": icon})
 
@@ -583,9 +601,42 @@ def verify_avatar(db, client, other, login, port, connect, ticket, check, sensit
                   for key in ("ubaseinfo_7", "lightchatidinfo_newid007")))
     db.redis("DEL avatar_owner:" + url)
     check("授权过期不能重新绑定", save() == {"error": 1011})
+    path = directory / (file_id + ".png")
+    data = path.read_bytes()
+    status, body, headers = download()
+    tag = headers.get("ETag")
+    check("绑定许可过期后仍可下载本人当前头像，内容与落盘文件相同",
+          status == 200 and body == data and headers["Content-Type"] == "image/png"
+          and headers["Cache-Control"] == "private, no-cache" and headers["Vary"] == "X-LightChat-Uid"
+          and tag == f'"{file_id}"')
+    check("双向好友可下载头像，校验缓存命中时无正文",
+          download(friend)[:2] == (200, data) and download(friend, etag=tag)[:2] == (304, b"")
+          and download(friend, etag='"other"')[:2] == (200, data))
+    for mine, peer in ((0, 1), (1, 0), (0, 0)):
+        db.sql(f"""UPDATE friend SET status={mine} WHERE self_id=8 AND friend_id=7;
+                   UPDATE friend SET status={peer} WHERE self_id=7 AND friend_id=8;""", "lightchat")
+        denied, _, policy = download(friend, etag=tag)
+        check(f"关系失效时拒绝缓存复用和下载 {mine}/{peer}", denied == 404
+              and policy.get("ETag") is None and policy["Cache-Control"] == "no-store" and download(friend)[0] == 404)
+    db.sql("UPDATE friend SET status=1 WHERE (self_id,friend_id) IN ((7,8),(8,7))", "lightchat")
+    legacy = "avatar_1700000000000000_abcd"
+    db.sql(f"UPDATE user SET icon='media://avatar/{legacy}' WHERE uid=7", "lightchat")
+    check("换图后旧文件不再可读，新图缺失返回 404", download(etag=tag)[0] == 404
+          and download(friend)[0] == 404 and download(target=legacy)[0] == 404)
+    old = directory / (legacy + ".bin")
+    old.write_bytes(b"invalid")
+    check("旧版文件必须能解码为合规头像", download(friend, legacy)[0] == 404)
+    old.write_bytes(base64.b64decode(image))
+    check("按旧编号读取合成的旧版 PNG", download(friend, legacy)[:2] == (200, data))
+    old.unlink()
+    db.sql(f"UPDATE user SET icon='{url}' WHERE uid=7", "lightchat")
     fresh = ticket(7, "seven")
     check("重新登录保留头像地址，旧票据不能再上传", request(connect(), 1005, fresh).get("icon") == url
           and upload(401) == {"error": 1010} and len(list(directory.iterdir())) == 1)
+    check("重新登录后旧票据无法校验缓存，新票据可读",
+          download(etag=tag)[0] == 401 and download(fresh)[:2] == (200, data))
+    path.unlink()
+    check("当前头像文件缺失时不复用旧缓存", download(fresh, etag=tag)[0] == 404)
 
 
 def verify_applications(db, seven, ten, connect, ticket, check, sensitive):

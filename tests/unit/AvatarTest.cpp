@@ -29,6 +29,26 @@ std::string Png(unsigned width, unsigned height) {
     return bytes;
 }
 
+TEST(Avatar, DownloadOnlyAcceptsGeneratedAvatarIds) {
+    const auto id = "avatar_" + std::string(32, 'a');
+    EXPECT_EQ(FileKind::Avatar, DownloadFile(id));
+    EXPECT_EQ(FileKind::LegacyAvatar, DownloadFile("avatar_1700000000000000_0"));
+    EXPECT_EQ(FileKind::LegacyAvatar, DownloadFile("avatar_1700000000000000_0123456789abcdef"));
+    for (auto value : {"", "file_1700000000000000_abcd", "avatar_1700000000000000_",
+                       "avatar_1700000000000000_0123456789abcdef1", "avatar_1700000000000000_zz",
+                       "avatar_1700000000000000_/a", "avatar_170000000000000x_ab", "../avatar.png"})
+        EXPECT_EQ(FileKind::Invalid, DownloadFile(value));
+    EXPECT_EQ(FileKind::Invalid, DownloadFile(id + "&x"));
+    EXPECT_EQ(FileKind::Invalid, DownloadFile(id.substr(1)));
+}
+
+TEST(Avatar, ViewerMustBeOnePositiveAccountNumber) {
+    EXPECT_EQ(7, ViewerId("7"));
+    EXPECT_EQ(2147483647, ViewerId("2147483647"));
+    for (auto value : {"", "0", "-7", "+7", "07", "2147483648", "7,8", "7 ", "7x"})
+        EXPECT_EQ(0, ViewerId(value));
+}
+
 TEST(Avatar, UploadOnlyAcceptsCurrentFieldsAndServerAssignedId) {
     Json::Value input;
     input["uid"] = 7;
