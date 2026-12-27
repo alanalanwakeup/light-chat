@@ -149,6 +149,7 @@ describe('发送与接收', () => {
     await user.click(button('发送消息'))
     expect(write).toHaveBeenCalledOnce()
     change(false)
+    await user.click(button('账号设置'))
     await user.click(button('退出登录'))
     expect(listeners.size).toBe(0)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -291,6 +292,7 @@ describe('发送与接收', () => {
       expect(log).toHaveTextContent('发送中…')
       expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
       expect(draft()).toHaveValue('新草稿')
+      fireEvent.click(button('账号设置'))
       fireEvent.click(button('退出登录'))
     } finally {
       vi.useRealTimers()
@@ -350,6 +352,7 @@ describe('会话', () => {
     expect(within(screen.getByRole('log')).getByText('早上好')).toBeVisible()
     await user.click(button(/朋友甲/))
     expect(draft()).toHaveValue('待编辑')
+    await user.click(button('账号设置'))
     await user.click(button('退出登录'))
     expect(await screen.findByLabelText('邮箱')).toHaveValue('')
     expect(password()).toHaveValue('')
@@ -364,6 +367,7 @@ describe('会话', () => {
     await enter()
     await screen.findByRole('status')
     const session = await client.login.mock.results[0].value
+    await user.click(button('账号设置'))
     await user.click(button('退出登录'))
     expect(session.closed.aborted).toBe(true)
     await enter()

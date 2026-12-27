@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, Eye, EyeOff, LockKeyhole, Mail, Sparkles } from 'lucide-react'
 import type { Session, ChatClient, Credentials } from './client'
 import { previewSession } from './preview'
-import mark from './mark.svg'
+import picture from './qt/figure_mainwindow.jpg'
 
 interface Props {
   client: ChatClient
@@ -56,38 +55,28 @@ export function Login({ client, notice, onLogin }: Props) {
 
   return (
     <main className="login">
-      <div className="landscape">
-        <div className="brand"><img src={mark} alt="" />LightChat</div>
-      </div>
+      <h1 className="sr-only">登录 LightChat</h1>
       <form noValidate aria-busy={pending} onSubmit={handleSubmit} onChange={() => setError(undefined)}>
-        <h1>欢迎回来</h1>
-        <p className="subtitle">请使用 LightChat 测试账号登录。</p>
-
-        <label htmlFor="email">邮箱</label>
-        <div className="field">
-          <Mail />
-          <input id="email" type="email" autoComplete="off" placeholder="请输入邮箱地址"
-            value={email} onChange={e => setEmail(e.target.value)} disabled={pending} />
+        <div className="login-notice">{error && <span role="alert">{error}</span>}</div>
+        <img src={picture} className="login-picture" alt="" />
+        <div className="login-row">
+          <label htmlFor="email">邮箱</label>
+          <input id="email" type="email" autoComplete="off" value={email}
+            onChange={e => setEmail(e.target.value)} disabled={pending} />
         </div>
-        <label htmlFor="password">密码</label>
-        <div className="field">
-          <LockKeyhole />
+        <div className="login-row">
+          <label htmlFor="password">密码</label>
           <input id="password" type={visible ? 'text' : 'password'} autoComplete="off"
-            placeholder="请输入密码" value={password} onChange={e => setPassword(e.target.value)}
-            disabled={pending} />
-          <button type="button" className="icon" aria-label={visible ? '隐藏密码' : '显示密码'}
-            onClick={() => setVisible(!visible)}>
-            {visible ? <EyeOff /> : <Eye />}
-          </button>
+            value={password} onChange={e => setPassword(e.target.value)} disabled={pending} />
         </div>
-
-        {error && <p role="alert">{error}</p>}
-        <button type="submit" className="primary" disabled={pending}>
-          {pending ? '登录中…' : <>登录<ArrowRight /></>}
+        <button type="button" className="visibility" onClick={() => setVisible(!visible)}>
+          {visible ? '隐藏密码' : '显示密码'}
         </button>
-        <div className="divider">或</div>
-        <button type="button" className="demo" disabled={pending} onClick={() => onLogin(previewSession())}>
-          <Sparkles />体验离线演示
+        <button type="submit" className="login-button" disabled={pending}>
+          {pending ? '登录中…' : '登录'}
+        </button>
+        <button type="button" className="login-button" disabled={pending} onClick={() => onLogin(previewSession())}>
+          体验离线演示
         </button>
       </form>
     </main>

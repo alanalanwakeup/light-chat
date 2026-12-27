@@ -1,0 +1,92 @@
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { Session } from './client'
+import { Avatar } from './Avatar'
+
+function Popup({ label, icon, children }: {
+  label: string, icon: string, children: (close: () => void) => ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  const anchor = useRef<HTMLDivElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    function outside(event: Event) {
+      if (anchor.current && !anchor.current.contains(event.target as Node)) setOpen(false)
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return
+      setOpen(false)
+      trigger.current?.focus()
+    }
+    document.addEventListener('pointerdown', outside)
+    document.addEventListener('keydown', escape)
+    return () => {
+      document.removeEventListener('pointerdown', outside)
+      document.removeEventListener('keydown', escape)
+    }
+  }, [open])
+
+  return (
+    <div ref={anchor} className="popup" onBlur={event => {
+      if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
+    }}>
+      <button ref={trigger} aria-label={label} title={label} aria-expanded={open}
+        className={icon} onClick={() => setOpen(!open)} />
+      {open && <div className="popup-content">{children(() => setOpen(false))}</div>}
+    </div>
+  )
+}
+
+interface SidebarProps {
+  session: Session
+  online: boolean
+  directory: boolean
+  switchList: (contacts: boolean) => void
+  onLogout: () => void
+}
+
+export function Sidebar({ session, online, directory, switchList, onLogout }: SidebarProps) {
+  const { account, demo } = session
+  const status = demo ? '离线演示' : online ? '已连接' : '正在重连…'
+  return (
+    <div className="sidebar">
+      <footer title={account.name + ' · ' + status}>
+        <Avatar person={account} />
+        <span className="sr-only">{account.name}</span>
+        <span aria-live="polite" className={online ? 'sr-only' : 'reconnecting'}>{status}</span>
+      </footer>
+      <nav aria-label="切换列表">
+        <button className="chats" aria-pressed={!directory} title="会话" aria-label="会话"
+          onClick={() => switchList(false)} />
+        <button className="people" aria-pressed={directory} title="联系人" aria-label="联系人"
+          onClick={() => switchList(true)} />
+      </nav>
+      <Popup label="账号设置" icon="settings">
+        {() => (
+          <>
+            <strong>{account.name}</strong>
+            {account.handle && <span>LightChat ID　{account.handle}</span>}
+            <span>{status}</span>
+            <button onClick={onLogout}>退出登录</button>
+          </>
+        )}
+      </Popup>
+    </div>
+  )
+}
+
+const faces = ['🙂', '😄', '😂', '😊', '😍', '🤔', '😅', '😭', '👍', '👏', '🤝', '🙏', '❤️', '🎉', '🌹', '☕']
+
+export function ComposerTools({ insert }: { insert: (text: string) => void }) {
+  return (
+    <div className="tools">
+      <Popup label="表情" icon="smile">
+        {close => faces.map(face => (
+          <button key={face} onClick={() => { close(); insert(face) }}>{face}</button>
+        ))}
+      </Popup>
+      <button disabled className="files" aria-label="发送文件（暂未开放）" title="发送文件暂未开放" />
+    </div>
+  )
+}

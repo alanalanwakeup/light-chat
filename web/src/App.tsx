@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Inbox, LogOut, MessageCircle, Search, SendHorizontal, Users, X } from 'lucide-react'
+import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { textProblem } from './messages'
-import mark from './mark.svg'
+import { ComposerTools, Sidebar } from './Tools'
 
 export function App({ client }: { client: ChatClient }) {
   const [session, setSession] = useState<Session>()
@@ -90,18 +90,18 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
 
   return (
     <main className={selected === undefined ? 'inbox' : 'inbox opened'}>
+      <Sidebar session={session} online={online} directory={directory} switchList={switchList} onLogout={onLogout} />
       <aside aria-label={label + '列表'}>
-        <h1 className="brand"><img src={mark} alt="" />LightChat</h1>
-        <div className="field search">
-          <Search />
-          <input aria-label={'搜索' + label} placeholder={'搜索' + label} value={query}
-            onChange={e => search(e.target.value)} />
-          {query && <button className="icon" aria-label="清空搜索" onClick={() => search('')}><X /></button>}
+        <h1 className="sr-only">{label}</h1>
+        <div className="search">
+          <div>
+            <input aria-label={'搜索' + label} placeholder="搜索" value={query}
+              onChange={e => search(e.target.value)} />
+            {query && <button className="icon" aria-label="清空搜索" onClick={() => search('')}><X /></button>}
+          </div>
+          <button className="add" disabled title="添加好友暂未开放" aria-label="添加好友（暂未开放）" />
         </div>
-        <nav aria-label="切换列表">
-          <button aria-pressed={!directory} onClick={() => switchList(false)}><MessageCircle />会话</button>
-          <button aria-pressed={directory} onClick={() => switchList(true)}><Users />联系人</button>
-        </nav>
+        {directory && <div className="group-label">联系人</div>}
         <div className="threads">
           {!directory && list.status === 'loading' && <p role="status">正在加载会话…</p>}
           {!directory && online && list.status === 'error' && (
@@ -116,12 +116,12 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
             </div>
           )}
           {directory ? people.map(peer => (
-            <button key={peer.id} className="thread" aria-current={person.id === peer.id}
+            <button key={peer.id} className="thread contact" aria-current={person.id === peer.id}
               onClick={() => setSelected(peer.id)}>
               <Avatar person={peer} />
               <span className="summary">
                 <strong>{peer.name}</strong>
-                {peer.handle && <span>@{peer.handle}</span>}
+                {peer.handle && <span className="sr-only">@{peer.handle}</span>}
               </span>
             </button>
           )) : filtered.map(({ id, peer, messages, hasHistory, unread }) => {
@@ -129,45 +129,45 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
             return (
               <button key={id} className="thread" aria-current={id === active.id}
                 onClick={() => setSelected(id)}>
-                <Avatar person={peer} />
-                <span className="summary">
-                  <strong>{peer.name}</strong>
-                  <span>{threadPreview(drafts[id], last, hasHistory)}</span>
-                </span>
-                <span className="activity">
-                  {last?.time && <time>{last.time}</time>}
+                <span className="portrait">
+                  <Avatar person={peer} />
                   {!!unread && <span className="unread" aria-label={unread + ' 条未读'}>
                     {unread > 99 ? '99+' : unread}
                   </span>}
                 </span>
+                <span className="summary">
+                  <strong>{peer.name}</strong>
+                  <span>{threadPreview(drafts[id], last, hasHistory)}</span>
+                </span>
+                {last?.time && <time>{last.time}</time>}
               </button>
             )
           })}
         </div>
-        <footer>
-          <Avatar person={account} />
-          <strong>{account.name}</strong>
-          <span className={online ? 'badge' : 'badge waiting'} aria-live="polite">
-            {session.demo ? '离线演示' : online ? '已连接' : '正在重连…'}
-          </span>
-          <button className="icon" aria-label="退出登录" title="退出登录" onClick={onLogout}><LogOut /></button>
-        </footer>
       </aside>
       {directory && person ? (
-        <section className="chat">
+        <section className="chat details">
           <header>
             <button className="icon back" aria-label="返回联系人列表" onClick={back}><ArrowLeft /></button>
             <h2>联系人资料</h2>
           </header>
           <div className="profile">
-            <Avatar person={person} />
-            <h3>{person.name}</h3>
-            {person.handle && <span>@{person.handle}</span>}
+            <div className="identity">
+              <Avatar person={person} />
+              <div>
+                <h3>{person.name}</h3>
+                {person.handle && <div>LightChat ID <span>{person.handle}</span></div>}
+              </div>
+            </div>
             {related ? (
-              <button className="primary" onClick={() => switchList(false, related.id)}>
-                <MessageCircle />查看会话
-              </button>
-            ) : list.status === 'ready' && <span>尚未建立会话</span>}
+              <div className="actions">
+                <button className="open-chat" onClick={() => switchList(false, related.id)}>
+                  {session.messaging ? '发消息' : '查看会话'}
+                </button>
+                <button className="voice" disabled title="语音聊天暂未开放">语音聊天</button>
+                <button className="video" disabled title="视频聊天暂未开放">视频聊天</button>
+              </div>
+            ) : list.status === 'ready' && <div className="no-thread">尚未建立会话</div>}
           </div>
         </section>
       ) : !directory && active ? (
@@ -196,7 +196,7 @@ function Delivery({ message, threadId, messaging, online }: {
   message: Message, threadId: number, messaging?: Messaging, online: boolean
 }) {
   if (!('state' in message)) {
-    return <><time>{message.time}</time>{message.mine && messaging && <span>已发送</span>}</>
+    return <span className="sent" title="已发送"><span className="sr-only">已发送</span></span>
   }
   if (message.state === 'sending') return '发送中…'
   return (
@@ -222,6 +222,7 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
   const { peer, messages } = thread
   const history = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
+  const nextCaret = useRef<number | null>(null)
   const problem = messaging && textProblem(draft)
   const canSend = online && !!messaging && !!draft.trim() && !problem
   const visible = useSyncExternalStore(watchVisibility,
@@ -239,6 +240,21 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
     }
   }, [visible, messaging, thread.id, thread.sync, thread.unread, thread.latestId, messages])
 
+  function insertEmoji(text: string) {
+    if (!input.current) return
+    const { selectionStart, selectionEnd } = input.current
+    nextCaret.current = selectionStart + text.length
+    edit(draft.slice(0, selectionStart) + text + draft.slice(selectionEnd))
+  }
+
+  // 受控输入框的值统一由 React 写入，提交更新后再恢复选区和焦点。
+  useLayoutEffect(() => {
+    if (nextCaret.current === null || !input.current) return
+    input.current.focus()
+    input.current.setSelectionRange(nextCaret.current, nextCaret.current)
+    nextCaret.current = null
+  })
+
   function send() {
     if (!canSend || !messaging.send(thread.id, draft)) return
     edit('')
@@ -254,7 +270,6 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
     <section className="chat" aria-label={`与${peer.name}的对话`}>
       <header>
         <button className="icon back" aria-label="返回会话列表" onClick={back}><ArrowLeft /></button>
-        <Avatar person={peer} />
         <h2>{peer.name}</h2>
       </header>
       {thread.sync === 'loading' && !messages.length && <div className="sync" role="status">正在同步消息…</div>}
@@ -266,27 +281,31 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
       )}
       <div className="history" ref={history} role="log" aria-label="消息记录">
         {!messages.length && thread.sync !== 'loading' && thread.sync !== 'error' && (
-          <div className="profile">
-            <Avatar person={peer} />
-            <h3>{peer.name}</h3>
-            <span>{thread.hasHistory ? '历史消息尚未加载' : '暂无消息记录'}</span>
-          </div>
+          <div className="empty">{thread.hasHistory ? '历史消息尚未加载' : '暂无消息记录'}</div>
         )}
         {messages.map(message => (
           <div className={message.mine ? 'message mine' : 'message'} key={message.id}>
             <Avatar person={message.mine ? account : peer} />
             <div>
-              <span className="sr-only">{message.mine ? '我' : peer.name}</span>
-              <p>{message.text}</p>
-              <div className="delivery">
-                <Delivery online={online} message={message} threadId={thread.id} messaging={messaging} />
+              <div className="sender">
+                <span>{message.mine ? account.name : peer.name}</span>
+                <time>{message.time}</time>
+              </div>
+              <div className="bubble">
+                <p>{message.text}</p>
+                {message.mine && (
+                  <div className="delivery">
+                    <Delivery online={online} message={message} threadId={thread.id} messaging={messaging} />
+                  </div>
+                )}
               </div>
             </div>
           </div>
         ))}
       </div>
       <div className="composer">
-        <textarea ref={input} aria-label="消息草稿" placeholder="输入消息…" rows={2} value={draft}
+        <ComposerTools insert={insertEmoji} />
+        <textarea ref={input} aria-label="消息草稿" rows={2} value={draft}
           onChange={e => edit(e.target.value)}
           onKeyDown={e => {
             if (!messaging || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing ||
@@ -294,11 +313,11 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
             e.preventDefault()
             if (!e.repeat) send()
           }} />
-        <div>
+        <div className="send">
           {!online ? <span role="status">正在重连，草稿已保留</span>
             : problem ? <span role="alert">{problem}</span>
             : <span>{messaging ? 'Enter 发送，Shift + Enter 换行' : '当前仅可编辑草稿'}</span>}
-          <button disabled={!canSend} onClick={send} aria-label="发送消息"><SendHorizontal /></button>
+          <button disabled={!canSend} onClick={send} aria-label="发送消息">发送</button>
         </div>
       </div>
     </section>
