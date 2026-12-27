@@ -45,4 +45,8 @@ if(LIGHTCHAT_SERVERS)
     add_executable(access_test unit/AccessTest.cpp)
     target_link_libraries(access_test PRIVATE lightchat_access GTest::gtest_main)
     gtest_discover_tests(access_test)
+
+    add_executable(web_protocol_test unit/WebProtocolTest.cpp)
+    target_link_libraries(web_protocol_test PRIVATE lightchat_web GTest::gtest_main)
+    gtest_discover_tests(web_protocol_test)
 endif()
