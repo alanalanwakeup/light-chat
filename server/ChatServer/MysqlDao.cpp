@@ -493,6 +493,38 @@ bool MysqlDao::AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas)
 		return false;
 	}
 }
+ErrorCodes MysqlDao::UpdateFriendRemark(int self_id, int friend_id, const std::string& remark) {
+	auto con = pool_->getConnection();
+	if (!con) return ProfileUpdateFailed;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		// 在同一条语句里核对双向关系，只写当前用户的记录。
+		const std::string friends =
+			"friend AS mine JOIN friend AS peer "
+			"ON peer.self_id = mine.friend_id AND peer.friend_id = mine.self_id ";
+		const std::string active =
+			"WHERE mine.self_id = ? AND mine.friend_id = ? AND mine.status = 1 AND peer.status = 1";
+		std::unique_ptr<sql::PreparedStatement> update(con->prepareStatement(
+			"UPDATE " + friends + "SET mine.remark = ? " + active));
+		update->setString(1, remark);
+		update->setInt(2, self_id);
+		update->setInt(3, friend_id);
+		if (update->executeUpdate() == 1) return Success;
+
+		// 重试同一个值时 MySQL 可能报告零行变化，不能据此判定好友已失效。
+		std::unique_ptr<sql::PreparedStatement> query(con->prepareStatement(
+			"SELECT mine.remark FROM " + friends + active));
+		query->setInt(1, self_id);
+		query->setInt(2, friend_id);
+		std::unique_ptr<sql::ResultSet> row(query->executeQuery());
+		if (!row->next()) return FriendRelationInvalid;
+		return row->getString("remark").asStdString() == remark ? Success : ProfileUpdateFailed;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return ProfileUpdateFailed;
+	}
+}
+
 bool MysqlDao::IsFriendActiveBothWays(int self_id, int friend_id) {
 	auto con = pool_->getConnection();
 	if (!con) {

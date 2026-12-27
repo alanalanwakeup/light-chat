@@ -19,6 +19,7 @@ bool IsRequest(int id) {
     case ID_CREATE_PRIVATE_CHAT_REQ:
     case ID_LOAD_CHAT_MSG_REQ:
     case ID_MARK_THREAD_READ_REQ:
+    case ID_UPDATE_FRIEND_REMARK_REQ:
     case ID_GET_FRIEND_RELATION_REQ:
         return true;
     default:

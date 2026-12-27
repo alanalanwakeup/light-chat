@@ -23,6 +23,7 @@ public:
 	bool AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas);
 	bool MarkThreadRead(int user_id, int thread_id, int last_read_message_id);
 	int PrivatePeer(int thread_id, int uid);
+	ErrorCodes UpdateFriendRemark(int self_id, int friend_id, const std::string& remark);
 	bool IsFriendActiveBothWays(int self_id, int friend_id);
 private:
 	std::unique_ptr<MySqlPool> pool_;

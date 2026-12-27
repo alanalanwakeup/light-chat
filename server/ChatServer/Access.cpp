@@ -1,7 +1,31 @@
 #include "Access.h"
 #include "Auth.h"
+#include <boost/locale/utf.hpp>
 
 namespace lightchat {
+
+std::string FriendRemark(const std::string& input) {
+    namespace utf = boost::locale::utf;
+    // 与浏览器的 trim 对齐，使用解码后的码点判断空白，按原 UTF-8 字节计长。
+    const auto space = [](auto ch) {
+        return (ch >= 9 && ch <= 13) || ch == 32 || ch == 0xa0 || ch == 0x1680 ||
+            (ch >= 0x2000 && ch <= 0x200a) || ch == 0x2028 || ch == 0x2029 ||
+            ch == 0x202f || ch == 0x205f || ch == 0x3000 || ch == 0xfeff;
+    };
+    auto first = input.end(), last = input.end();
+    for (auto it = input.begin(); it != input.end();) {
+        const auto start = it;
+        const auto ch = utf::utf_traits<char>::decode(it, input.end());
+        if (!ch || ch == utf::illegal || ch == utf::incomplete) return {};
+        if (!space(ch)) {
+            if (first == input.end()) first = start;
+            last = it;
+        }
+    }
+    if (last - first > 255) return {};
+    std::string value(first, last);
+    return value.find_first_of("\r\n") == std::string::npos ? value : std::string{};
+}
 
 ErrorCodes CheckTicket(bool found, const std::string& supplied, const std::string& stored) {
     if (!found) return UidInvalid;
@@ -42,6 +66,9 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
         return cursor("thread_id") ? Success : Error_Json;
     case ID_CREATE_PRIVATE_CHAT_REQ:
         return positive("other_id") && body["other_id"].asInt() != uid ? Success : UidInvalid;
+    case ID_UPDATE_FRIEND_REMARK_REQ:
+        if (!body["remark"].isString()) return Error_Json;
+        [[fallthrough]];
     case ID_GET_FRIEND_RELATION_REQ:
         return positive("friend_id") && body["friend_id"].asInt() != uid ? Success : UidInvalid;
     case ID_LOAD_CHAT_MSG_REQ:
