@@ -21,6 +21,14 @@ SECRET = re.compile(
 )
 
 
+def check_content(name, data):
+    if name in receiver.QT_ASSETS:
+        if receiver.digest(data) != receiver.QT_ASSETS[name]:
+            raise ValueError(f"界面素材摘要不符: {name}")
+    elif b"\0" in data or SECRET.search(data):
+        raise ValueError(f"拒绝二进制或疑似包含凭证的文件: {name}")
+
+
 def snapshot(repo):
     # 本地可能尚无提交。既要带上新增文件，也要跳过已从工作树移除的文件。
     paths = subprocess.check_output([
@@ -41,8 +49,7 @@ def snapshot(repo):
             continue
         receiver.check_file(path)
         data = path.read_bytes()
-        if b"\0" in data or SECRET.search(data):
-            raise ValueError(f"拒绝二进制或疑似包含凭证的文件: {name}")
+        check_content(name, data)
         files[name] = data
     if not files:
         raise ValueError("未找到开发文件，已停止同步")

@@ -20,6 +20,31 @@ WEB_FILES = {
     "web/index.html", "web/package.json", "web/package-lock.json",
     "web/tsconfig.json", "web/vite.config.ts",
 }
+# 只同步旧版 88e31d7 中确认过的界面素材，不能按扩展名放行任意图片。
+QT_ASSETS = {
+    "web/src/qt/add_friend_normal.png": "6e54d497823cb7c88cd746633928427a238ea8b40cf1f2203decef1b3803a061",
+    "web/src/qt/chat_icon.png": "a3e7bb250b9c25aabdc092db31365b9fc1d844590d58b83621386eb7c3995692",
+    "web/src/qt/chat_icon_hover.png": "a9da6762ac8184c88d04b46586c7daaa38fab93bf6db069a5dded1b7732d8a03",
+    "web/src/qt/chat_icon_press.png": "9505122f95aea728dbfe4d93369be5b7e615b3eae1f2f390b060a9ae495115b7",
+    "web/src/qt/contact_list.png": "16e30a9096b11e0ca9914503bd825126c9432befc8bbaeabe3f56209af844dbb",
+    "web/src/qt/contact_list_hover.png": "e7e916a7b199368267ff57f4355908f1c04f0aecb6fdcf0c067a0a265f878565",
+    "web/src/qt/contact_list_press.png": "0395e9d9dacf539a6376eb546d96d07c0dd69799309a0769ee1e35aa19a81bcd",
+    "web/src/qt/figure_mainwindow.jpg": "14eef6ceab649d79394d9fc4950ffd99d3e246fdc6ed33d41f5433bc2693f5c3",
+    "web/src/qt/filedir.png": "1f5dd5c7961aeb020d99a379576e98164f6ca21c910085a9082c8de20a9ef506",
+    "web/src/qt/head_1.jpg": "f1e9f254484f1d23fe05d9ed050716bed716f3da039c1e6757b7bcf4169b0a22",
+    "web/src/qt/head_2.jpg": "c5d8da49aa9326c6ebcb14bb8cfd83903f4f0e28c998d6741f5e53c30c49721f",
+    "web/src/qt/head_3.jpg": "a1195a77e9bada1e39c708cfd1a80f51a01dfa59015c985d562859a2e2c420c5",
+    "web/src/qt/head_4.jpg": "90b9dd2f0a57a8d46d60314288cf9520578e9041f48316b6c6f2afd8fc370235",
+    "web/src/qt/head_5.jpg": "117125a2a395fb6e8b012e29ad55e95d0a92438b104907fbb114702bfcc6a391",
+    "web/src/qt/msg_chat_normal.png": "a284c9d81d1f497885e7a8301b0f756aaec54605309d2ae45d544650b50e467b",
+    "web/src/qt/readed.png": "aff3b2f2a00d25c1a70249c956f1a117897738082fe5bbbbec033d1c920baa3a",
+    "web/src/qt/search.png": "8668a4a02ed32f77c774510253e8f6290e858ec13f354bcc871687258a1ab778",
+    "web/src/qt/settings.png": "776ccc24f6639e4ec4bc81238b70c2079b9b8a7a0d7b0346d313426651e6b6b1",
+    "web/src/qt/settings_hover.png": "3c6e547cfda410a0fe2518ef997afe2a4c288d125a975b5b96364951c9babeac",
+    "web/src/qt/smile.png": "3dca39a21a6e3446dc54729d41a9e34aafa8ea40d0c501e9e98c023a570bc65a",
+    "web/src/qt/video_chat_normal.png": "ffd4cf3d4eb5fe9b245008ad4f494e45eb71b9607885d62b116aa8e01e41cba6",
+    "web/src/qt/voice_chat_normal.png": "4e6fdf1d424769f2e1965198988355146daf18bbc8179d8cb44bb04f5951d66d",
+}
 CODE_DIRS = {
     "server/GateServer", "server/StatusServer", "server/ChatServer", "server/common",
     "tests", "tests/unit",
@@ -28,7 +53,7 @@ CODE_DIRS = {
 
 def allowed(name):
     directory, _, filename = name.rpartition("/")
-    if name in WEB_FILES:
+    if name in WEB_FILES or name in QT_ASSETS:
         return True
     if name in SQL_FILES or name == "tests/fixtures/tcp_frames.json" or name == "CMakeLists.txt":
         return True
@@ -95,6 +120,8 @@ def plan(src, previous, current):
     for name in sorted(previous.keys() | current.keys()):
         if not allowed(name):
             raise ValueError("清单包含非开发路径")
+        if name in QT_ASSETS and name in current and current[name] != QT_ASSETS[name]:
+            raise ValueError(f"界面素材摘要不符: {name}")
         path = src / name
         check_file(path)
         if path.exists():
