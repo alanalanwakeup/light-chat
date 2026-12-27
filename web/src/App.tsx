@@ -8,6 +8,7 @@ import { ComposerTools, Sidebar } from './Tools'
 import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
 import { FriendRequest } from './FriendRequest'
 import { UserSearch } from './UserSearch'
+import { ProfilePage } from './ProfilePage'
 import { ContactMenu } from './ContactMenu'
 
 export function App({ client }: { client: ChatClient }) {
@@ -66,13 +67,15 @@ function FriendNoticeBar({ notices }: { notices: NonNullable<Session['friendNoti
 const localConnection = { online: () => true, subscribe: () => () => {} }
 
 function InboxView({ session, onLogout }: { session: Session, onLogout: () => void }) {
-  const { account, contacts, connection = localConnection } = session
+  const { contacts, connection = localConnection } = session
+  const account = useSyncExternalStore(connection.subscribe, () => session.account)
   const online = useSyncExternalStore(connection.subscribe, connection.online)
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [directory, setDirectory] = useState(false)
   const [query, setQuery] = useState('')
-  const [choice, setSelected] = useState<number | { application: number } | 'deleted'>()
+  const [choice, setSelected] = useState<number | { application: number } | 'deleted' | 'profile'>()
+  const profile = choice === 'profile'
   const selection = choice === 'deleted' ? undefined : choice
   const selected = typeof selection === 'number' ? selection : undefined
   const applicantId = typeof selection === 'object' ? selection.application : undefined
@@ -127,7 +130,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
     () => !document.hidden && (selection !== undefined || !narrow()?.matches))
   const narrowDetail = useSyncExternalStore(watchVisibility, () => selection !== undefined && !!narrow()?.matches)
   const notice = session.friendNotices && <FriendNoticeBar notices={session.friendNotices} />
-  const peerId = directory ? person?.id : active?.peer.id
+  const peerId = profile ? undefined : directory ? person?.id : active?.peer.id
 
   useLayoutEffect(() => {
     // 重新登录时，原联系人或申请可能已经不在列表中。窄屏也要退出详情。
@@ -174,7 +177,9 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
 
   return (
     <main className={selection === undefined ? 'inbox' : 'inbox opened'}>
-      <Sidebar session={session} pending={applications.pending} online={online} directory={directory} switchList={switchList} onLogout={onLogout} />
+      <Sidebar session={session} pending={applications.pending} online={online} directory={directory}
+        profile={profile} openProfile={() => { setQuery(''); setSelected('profile') }}
+        switchList={switchList} onLogout={onLogout} />
       <aside aria-label={label + '列表'}>
         <h1 className="sr-only">{label}</h1>
         <UserSearch session={session} label={label} query={query} selected={selected}
@@ -215,7 +220,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
           )) : filtered.map(({ id, peer, messages, hasHistory, unread }) => {
             const last = messages.at(-1)
             return (
-              <button key={id} className="thread" aria-current={id === active.id}
+              <button key={id} className="thread" aria-current={!profile && id === active.id}
                 onClick={() => setSelected(id)}>
                 <span className="portrait">
                   <Avatar person={peer} />
@@ -234,7 +239,9 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         </div>
       </aside>
       {narrowDetail && notice}
-      {directory && application && !person ? (
+      {profile ? (
+        <ProfilePage session={session} online={online} back={back} />
+      ) : directory && application && !person ? (
         <section className="chat details" aria-label="申请详情">
           <header>
             <button className="icon back" aria-label="返回联系人列表" onClick={back}><ArrowLeft /></button>

@@ -10,6 +10,7 @@ export interface Account {
   publicName?: string
   sex?: 0 | 1 | 2
   handle?: string
+  nextHandleDate?: string
   remark?: string
   relation?: 'checking' | 'active' | 'inactive' | 'error'
 }
@@ -77,7 +78,30 @@ export interface ApplicationList {
   entries: readonly FriendApplication[]
 }
 
+export function profileNameProblem(value: string) {
+  const name = value.trim()
+  if (!name) return '名字不能为空'
+  if (/[\0\r\n\uD800-\uDFFF]/u.test(name)) return '名字中包含无效字符'
+  // Qt 的 QString::size 与 JS 的 length 都按 UTF-16 码元计数。服务端另按字节校验。
+  if (name.length > 32) return '名字不能超过 32 个字符'
+  if (new TextEncoder().encode(name).length > 64) return '名字不能超过 64 个 UTF-8 字节'
+  return ''
+}
+
+export function normalizeHandle(value: string) {
+  const id = value.trim().toLowerCase()
+  return /^[a-z0-9]{8,12}$/.test(id) ? id : ''
+}
+
+export class HandleError extends Error {}
+
+export type ProfileEdit =
+  | { name: string, sex?: never, handle?: never }
+  | { sex: 0 | 1 | 2, name?: never, handle?: never }
+  | { handle: string, name?: never, sex?: never }
+
 export interface Session {
+  updateProfile?(edit: ProfileEdit): Promise<void>
   applications?: {
     current(): ApplicationList
     subscribe(listener: () => void): () => void

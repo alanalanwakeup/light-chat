@@ -1,4 +1,7 @@
-import { friendTextProblem, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session } from './client'
+import {
+  friendTextProblem, HandleError, normalizeHandle, profileNameProblem,
+  type ProfileEdit, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session,
+} from './client'
 import { Applications } from './applications'
 import { approvalEntries } from './history'
 import { TextChat } from './messages'
@@ -60,10 +63,22 @@ async function loadThreads(channel: Channel, uid: number, contacts: readonly Acc
 
 const retryDelays = [1000, 2000, 4000, 8000, 16000]
 
+function nextHandleDate(data: Body) {
+  const date = data.lightchat_id_next_update_date
+  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return
+  const value = new Date(date)
+  if (Number.isFinite(value.getTime()) && value.toISOString().startsWith(date)) return date
+}
+
+function ownProfile(data: Body): Account {
+  return { ...profile(data), sex: data.sex === 1 || data.sex === 2 ? data.sex : 0,
+    nextHandleDate: nextHandleDate(data) }
+}
+
 function identity(login: Body, uid: number) {
   if (login.error !== 0 || login.uid !== uid) throw new Error()
   return {
-    account: profile(login),
+    account: ownProfile(login),
     contacts: rows(login.friend_list).map(friend => profile(friend, true)),
   }
 }
@@ -340,6 +355,45 @@ class OnlineSession implements Session {
     this.notices = this.notices.filter(item => item.sender.id !== id)
     this.applications.markAdded(id, confirmation)
     for (const listener of this.noticeListeners) listener()
+  }
+
+  async updateProfile(edit: ProfileEdit) {
+    const channel = this.channel
+    if (!this.connected || channel.closed.aborted || this.saving.has(this.uid)) throw new Error()
+    let change: ProfileEdit
+    if (typeof edit.handle === 'string') {
+      const handle = normalizeHandle(edit.handle)
+      if (!handle || edit.sex !== undefined || edit.name !== undefined) throw new Error()
+      change = { handle }
+    } else if (typeof edit.name === 'string') {
+      if (edit.sex !== undefined || profileNameProblem(edit.name)) throw new Error()
+      change = { name: edit.name.trim() }
+    } else {
+      if (edit.sex !== 0 && edit.sex !== 1 && edit.sex !== 2) throw new Error()
+      change = { sex: edit.sex }
+    }
+    const fields = change.handle ? { lightchat_id: change.handle } : change
+    const save = channel.request(1037, { uid: this.uid, ...fields }).then(result => {
+      if (channel.closed.aborted || (result.uid !== undefined && result.uid !== this.uid)) throw new Error()
+      if (change.handle && result.error === 1016) throw new HandleError('LightChat ID 已被占用')
+      if (change.handle && result.error === 1015) {
+        const date = nextHandleDate(result)
+        if (date) {
+          this.account = { ...this.account, nextHandleDate: date }
+          for (const listener of this.listeners) listener()
+        }
+        throw new HandleError('LightChat ID 一年内只能修改一次' + (date ? '，下次可修改日期：' + date : ''))
+      }
+      if (result.error !== 0 || result.uid !== this.uid ||
+          result.lightchat_id !== (change.handle ?? this.account.handle) || typeof result.name !== 'string' ||
+          result.name.trim() !== (change.name ?? this.account.name) ||
+          result.sex !== (change.sex ?? this.account.sex)) throw new Error()
+      const updated = ownProfile(result)
+      if (updated.handle !== this.account.handle && !updated.nextHandleDate) throw new Error()
+      this.account = updated
+      for (const listener of this.listeners) listener()
+    })
+    return this.trackSave(this.uid, save)
   }
 
   async deleteFriend(id: number) {

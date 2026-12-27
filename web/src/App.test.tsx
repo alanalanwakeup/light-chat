@@ -912,6 +912,155 @@ describe('联系人资料', () => {
   })
 })
 
+describe('个人信息', () => {
+  async function openProfile(nextHandleDate?: string) {
+    const { client, session, user, enter } = setup()
+    const current = session()
+    current.account = { ...account, handle: 'demoseven', sex: 1, nextHandleDate }
+    const save = vi.fn<NonNullable<Session['updateProfile']>>()
+    current.updateProfile = save
+    client.login.mockResolvedValueOnce(current)
+    await enter()
+    await user.type(await screen.findByLabelText('消息草稿'), '留着')
+    await user.click(button('账号设置'))
+    await user.click(button('个人信息'))
+    const page = screen.getByRole('region', { name: '个人信息' })
+    return { page, user, current, save }
+  }
+
+  it('显示当前资料，取消编辑不发送，返回原私聊保留草稿', async () => {
+    const { page, user, save } = await openProfile()
+    expect(page).toHaveTextContent('demoseven')
+    expect(button(/性别/)).toHaveTextContent('男')
+    expect(screen.queryByRole('button', { name: /头像/ })).not.toBeInTheDocument()
+    await user.click(button(/名字/))
+    const name = screen.getByRole('textbox', { name: '名字' })
+    expect(name).toHaveValue('测试用户')
+    await user.clear(name)
+    await user.type(name, '未保存')
+    await user.click(button('取消'))
+    await user.click(button(/名字/))
+    expect(screen.getByRole('textbox', { name: '名字' })).toHaveValue('测试用户')
+    await user.click(button('取消'))
+    await user.click(button('会话'))
+    expect(draft()).toHaveValue('留着')
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('逐项检查空白、Qt 长度及服务端字节数，保存只带去除空白后的名字', async () => {
+    const { user, save, current } = await openProfile()
+    save.mockImplementation(async change => { current.account = { ...current.account, ...change } })
+    await user.click(button(/名字/))
+    const name = screen.getByRole('textbox', { name: '名字' })
+    for (const [value, text] of [['　 ', '名字不能为空'], ['a'.repeat(33), '32'], ['好'.repeat(22), '64']]) {
+      fireEvent.change(name, { target: { value } })
+      await user.click(button('确定'))
+      expect(screen.getByRole('alert')).toHaveTextContent(text)
+    }
+    fireEvent.change(name, { target: { value: '  晨光 🌙　' } })
+    await user.click(name)
+    await user.keyboard('{Enter}')
+    expect(save.mock.calls).toEqual([[{ name: '晨光 🌙' }]])
+    expect(button(/名字/)).toHaveTextContent('晨光 🌙')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('预填 ID，取消或格式错误不提交，允许修改后重试并转小写', async () => {
+    const { user, save, current } = await openProfile()
+    const input = () => screen.getByRole('textbox', { name: 'LightChat ID' })
+    await user.click(button(/^LightChat ID/))
+    expect(input()).toHaveValue('demoseven')
+    fireEvent.change(input(), { target: { value: '取消' } })
+    await user.click(button('取消'))
+    await user.click(button(/^LightChat ID/))
+    expect(input()).toHaveValue('demoseven')
+    for (const value of ['　', '1234567', '1234567890123', 'test_123', 'abc你好123']) {
+      fireEvent.change(input(), { target: { value } })
+      await user.click(button('确定'))
+      expect(screen.getByRole('alert')).toHaveTextContent('8-12')
+    }
+    expect(save).not.toHaveBeenCalled()
+    save.mockRejectedValueOnce(new Error()).mockImplementationOnce(async change => {
+      current.account = { ...current.account, ...change }
+    })
+    fireEvent.change(input(), { target: { value: ' NewID007　' } })
+    await user.click(button('确定'))
+    expect(screen.getByRole('alert')).toHaveTextContent('资料保存失败')
+    expect(input()).toHaveValue(' NewID007　')
+    await user.click(button('确定'))
+    expect(save.mock.calls).toEqual([[{ handle: 'newid007' }], [{ handle: 'newid007' }]])
+    expect(button(/^LightChat ID/)).toHaveTextContent('newid007')
+  })
+
+  it('提交后才得知受限时显示原 ID 和服务端日期，不能重复提交', async () => {
+    const { user, current, save } = await openProfile()
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2024, 11, 30))
+      save.mockImplementationOnce(async () => {
+        current.account = { ...current.account, nextHandleDate: '2024-12-31' }
+        throw new Error()
+      })
+      await user.click(button(/^LightChat ID/))
+      const input = screen.getByRole('textbox', { name: 'LightChat ID' })
+      fireEvent.change(input, { target: { value: 'newid007' } })
+      await user.click(button('确定'))
+      expect(input).toHaveValue('demoseven')
+      expect(input).toHaveAttribute('readonly')
+      expect(input).toHaveAccessibleDescription(/下次可修改日期：2024-12-31/)
+      expect(button('确定')).toBeDisabled()
+      expect(save).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('按本地日历显示下次日期，当天零点重新打开即可修改', async () => {
+    const { user, save } = await openProfile('2024-12-31')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      vi.setSystemTime(new Date(2024, 11, 30, 23, 59))
+      await user.click(button(/^LightChat ID/))
+      expect(screen.getByRole('textbox', { name: 'LightChat ID' })).toHaveAttribute('readonly')
+      expect(screen.getByRole('dialog')).toHaveTextContent('下次可修改日期：2024-12-31')
+      expect(button('确定')).toBeDisabled()
+      await user.click(button('取消'))
+      vi.setSystemTime(new Date(2024, 11, 31))
+      await user.click(button(/^LightChat ID/))
+      expect(screen.getByRole('textbox', { name: 'LightChat ID' })).not.toHaveAttribute('readonly')
+      expect(screen.getByRole('dialog')).not.toHaveTextContent('下次可修改日期')
+      expect(button('确定')).toBeEnabled()
+      expect(save).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('性别可选未知，失败不改原值，等待重试时不能重复提交', async () => {
+    const { user, save, current } = await openProfile()
+    const pending = deferred<void>()
+    save.mockRejectedValueOnce(new Error()).mockImplementationOnce(async change => {
+      await pending.promise
+      current.account = { ...current.account, ...change }
+    })
+    await user.click(button(/性别/))
+    const sex = screen.getByRole('combobox', { name: '性别' })
+    expect(sex).toHaveValue('1')
+    expect(screen.getAllByRole('option').map(o => o.textContent)).toEqual(['未知', '男', '女'])
+    await user.selectOptions(sex, '0')
+    await user.click(button('确定'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('资料保存失败')
+    expect(current.account.sex).toBe(1)
+    expect(sex).toHaveValue('0')
+    await user.click(button('确定'))
+    expect(button('取消')).toBeDisabled()
+    expect(sex).toBeDisabled()
+    expect(save.mock.calls).toEqual([[{ sex: 0 }], [{ sex: 0 }]])
+    await act(async () => pending.resolve())
+    expect(button(/性别/)).toHaveTextContent('未知')
+  })
+})
+
 describe('删除联系人', () => {
   async function prepare() {
     const { user, session, enter, client } = setup()

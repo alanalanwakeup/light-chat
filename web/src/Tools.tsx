@@ -48,11 +48,13 @@ interface SidebarProps {
   session: Session
   online: boolean
   directory: boolean
+  profile: boolean
+  openProfile(): void
   switchList: (contacts: boolean) => void
   onLogout: () => void
 }
 
-export function Sidebar({ session, online, directory, pending, switchList, onLogout }: SidebarProps) {
+export function Sidebar({ session, online, directory, pending, profile, openProfile, switchList, onLogout }: SidebarProps) {
   const { account, demo } = session
   const status = demo ? '离线演示' : online ? '已连接' : '正在重连…'
   return (
@@ -63,19 +65,20 @@ export function Sidebar({ session, online, directory, pending, switchList, onLog
         <span aria-live="polite" className={online ? 'sr-only' : 'reconnecting'}>{status}</span>
       </footer>
       <nav aria-label="切换列表">
-        <button className="chats" aria-pressed={!directory} title="会话" aria-label="会话"
+        <button className="chats" aria-pressed={!profile && !directory} title="会话" aria-label="会话"
           onClick={() => switchList(false)} />
-        <button className="people" aria-pressed={directory} title="联系人" aria-label="联系人"
+        <button className="people" aria-pressed={!profile && directory} title="联系人" aria-label="联系人"
           onClick={() => switchList(true)}>
           <ApplicationBadge count={pending} />
         </button>
       </nav>
       <Popup label="账号设置" icon="settings">
-        {() => (
+        {close => (
           <>
             <strong>{account.name}</strong>
             {account.handle && <span>LightChat ID　{account.handle}</span>}
             <span>{status}</span>
+            {session.updateProfile && <button onClick={() => { close(); openProfile() }}>个人信息</button>}
             <button onClick={onLogout}>退出登录</button>
           </>
         )}

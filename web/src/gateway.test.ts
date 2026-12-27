@@ -79,7 +79,7 @@ describe('网关登录', () => {
     expect(socket.last()).toEqual({ id: 1005, body: { uid: 7, token: ticket.token } })
     socket.reply(1006, login)
     const session = await connecting
-    expect(session.account).toEqual({ id: 7, name: '七号', handle: 'demoseven' })
+    expect(session.account).toEqual({ id: 7, name: '七号', handle: 'demoseven', sex: 0 })
     expect(session.contacts.map(c => c.name)).toEqual(['甲', '十号'])
     session.close()
     expect(socket.close).toHaveBeenCalledOnce()
@@ -1076,6 +1076,132 @@ describe('联系人资料', () => {
       expect(session.contacts[0]).toMatchObject({ name: '甲', publicName: '八号', sex: 2 })
       session.close()
     })
+})
+
+describe('编辑本人资料', () => {
+  const saved = { error: 0, uid: 7, name: '晨光 🌙', sex: 1, lightchat_id: 'demoseven' }
+
+  it('只发送当前编辑字段，等待 1038 后使用新资料，原联系人不变', async () => {
+    const session = await connect({ ...login, sex: 1 })
+    const contacts = session.contacts
+    const pending = session.updateProfile!({ name: '　晨光 🌙 ' })
+    expect(socket.last()).toEqual({ id: 1037, body: { uid: 7, name: '晨光 🌙' } })
+    await expect(session.updateProfile!({ sex: 0 })).rejects.toThrow()
+    expect(session.account).toMatchObject({ name: '七号', sex: 1 })
+    socket.reply(1038, saved)
+    await pending
+    expect(session.account).toEqual({ id: 7, name: saved.name, sex: 1, handle: saved.lightchat_id })
+    for (const sex of [2, 0, 1] as const) {
+      const update = session.updateProfile!({ sex })
+      expect(socket.last()).toEqual({ id: 1037, body: { uid: 7, sex } })
+      socket.reply(1038, { ...saved, sex })
+      await update
+      expect(session.account).toMatchObject({ name: saved.name, sex })
+    }
+    expect(session.contacts).toBe(contacts)
+    session.close()
+  })
+
+  it('拒绝无效输入，保留两种长度限制的边界', async () => {
+    const session = await connect()
+    for (const name of [' 　', 'x'.repeat(33), '好'.repeat(21) + 'ab', 'a\nb', '\ud800']) {
+      await expect(session.updateProfile!({ name })).rejects.toThrow()
+    }
+    for (const sex of [3, -1, 1.5, '2']) {
+      await expect(session.updateProfile!({ sex: sex as 1 })).rejects.toThrow()
+    }
+    expect(socket.last().id).toBe(1005)
+    for (const name of ['x'.repeat(32), '好'.repeat(21) + 'a', '🌙'.repeat(16)]) {
+      const update = session.updateProfile!({ name })
+      socket.reply(1038, { ...saved, name, sex: 0 })
+      await update
+      expect(session.account.name).toBe(name)
+    }
+    session.close()
+  })
+
+  it.each([{ error: 1014 }, { uid: 8 }, { name: '不匹配' }, { lightchat_id: 'other' }, { sex: 3 },
+    { sex: undefined }])('写入失败或返回字段不匹配时保留原值 %o', async override => {
+    const session = await connect({ ...login, sex: 1 })
+    const before = session.account
+    const saving = session.updateProfile!({ name: saved.name })
+    socket.reply(1038, { ...saved, ...override })
+    await expect(saving).rejects.toThrow()
+    expect(session.account).toBe(before)
+    session.close()
+  })
+
+  const dates = { lightchat_id_updated_at: '2024-01-01', lightchat_id_next_update_date: '2024-12-31' }
+
+  it('修改 ID 只发小写 ID，原值保存不要求日期，变更后以服务端日期为准', async () => {
+    const session = await connect()
+    const same = session.updateProfile!({ handle: 'DemoSeven' })
+    socket.reply(1038, { ...login, sex: 0, lightchat_id_next_update_date: '' })
+    await same
+    expect(session.account.nextHandleDate).toBeUndefined()
+    const update = session.updateProfile!({ handle: '  ABCD12345678 ' })
+    expect(socket.last()).toEqual({ id: 1037, body: { uid: 7, lightchat_id: 'abcd12345678' } })
+    expect(session.account.handle).toBe('demoseven')
+    socket.reply(1038, { ...login, ...dates, sex: 0, lightchat_id: 'abcd12345678' })
+    await update
+    expect(session.account).toMatchObject({ handle: 'abcd12345678', nextHandleDate: '2024-12-31' })
+    session.close()
+  })
+
+  it('占用和限期错误不覆盖原值，仅限期错误更新下次日期，修改其他资料仍可成功', async () => {
+    const session = await connect()
+    const taken = session.updateProfile!({ handle: 'demoeight' })
+    socket.reply(1038, { error: 1016 })
+    await expect(taken).rejects.toThrow('已被占用')
+    expect(session.account.nextHandleDate).toBeUndefined()
+    const limited = session.updateProfile!({ handle: 'newid007' })
+    socket.reply(1038, { error: 1015, ...dates })
+    await expect(limited).rejects.toThrow('一年内只能修改一次')
+    expect(session.account).toMatchObject({ handle: 'demoseven', nextHandleDate: '2024-12-31' })
+    const other = session.updateProfile!({ sex: 2 })
+    socket.reply(1038, { ...login, ...dates, sex: 2 })
+    await other
+    expect(session.account).toMatchObject({ sex: 2, nextHandleDate: '2024-12-31' })
+    session.close()
+  })
+
+  it('从登录恢复日期，拒绝无效 ID、错误回显和无效日期', async () => {
+    const session = await connect({ ...login, ...dates })
+    const before = session.account
+    expect(before.nextHandleDate).toBe('2024-12-31')
+    for (const handle of ['1234567', 'a'.repeat(13), 'abc defg', 'abc_1234']) {
+      await expect(session.updateProfile!({ handle })).rejects.toThrow()
+    }
+    expect(socket.last().id).toBe(1005)
+    for (const fields of [{ uid: 8 }, { lightchat_id: 'demoseven' },
+        { lightchat_id_next_update_date: '2024-02-31' }, { error: 1015, uid: 8 }]) {
+      const saving = session.updateProfile!({ handle: 'newid007' })
+      socket.reply(1038, { ...login, sex: 0, lightchat_id: 'newid007', ...dates, ...fields })
+      await expect(saving).rejects.toThrow()
+      expect(session.account).toBe(before)
+    }
+    session.close()
+  })
+
+  it('性别应答不匹配时允许重试，断线后不重发资料更新，以登录快照为准', async () => {
+    const { session } = await ready()
+    const saving = session.updateProfile!({ sex: 2 })
+    socket.reply(1038, { ...saved, name: '七号' })
+    await expect(saving).rejects.toThrow()
+    const retry = session.updateProfile!({ sex: 2 })
+    socket.onclose!()
+    await expect(retry).rejects.toThrow()
+    await expect(session.updateProfile!({ sex: 0 })).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(1000)
+    socket.open()
+    socket.reply(1006, { ...login, sex: 2 })
+    await flush()
+    socket.reply(1026, page)
+    await flush()
+    expect(session.account).toMatchObject({ name: '七号', sex: 2 })
+    expect(socket.send.mock.calls.map(([raw]) => JSON.parse(raw).id)).toEqual([1005, 1025])
+    session.close()
+  })
 })
 
 describe('删除联系人', () => {

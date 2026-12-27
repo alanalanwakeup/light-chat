@@ -332,6 +332,37 @@ time { flex: none; color: #888; font-size: 12px; }
 .contact strong { font-size: 15px; }
 .contact[aria-current="true"] { background: #e9e9e9; }
 .contact:hover { background: #eee; }
+/* 对照 UserInfoPage 的行高、边距和头像尺寸。 */
+.self-profile {
+  min-width: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 28px;
+  background: #ededed;
+}
+.profile-title { display: flex; align-items: center; gap: 8px; }
+.profile-title h2 { margin: 0; font-size: 18px; font-weight: 600; color: #111; }
+.info-row {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 56px;
+  gap: 14px;
+  padding: 0 14px 0 18px;
+  background: white;
+  font-size: 15px;
+  color: #111;
+  white-space: nowrap;
+}
+.info-row bdi, .info-row .avatar { margin-left: auto; }
+.info-row bdi { overflow: hidden; text-overflow: ellipsis; color: #666; font-size: 14px; }
+.info-row svg { width: 16px; color: #b5b5b5; flex: none; }
+.portrait-row { height: 82px; }
+.portrait-row .avatar { width: 58px; height: 58px; }
+button.info-row:hover:enabled { background: #f7f7f7; }
+.self-profile > p { color: #666; font-size: 12px; }
 .details { background: #f5f5f5; overflow: auto; }
 .details header { display: none; }
 .profile { width: min(520px, 100% - 40px); margin: 72px auto 0; }
@@ -380,7 +411,10 @@ time { flex: none; color: #888; font-size: 12px; }
 .remark { width: min(320px, 100% - 32px); padding: 18px 20px; border: 1px solid #ccc; box-shadow: 0 6px 24px #0002; }
 .remark::backdrop { background: #0002; }
 .remark h4 { margin: 0 0 16px; font-size: 16px; font-weight: 500; }
-.remark input { margin-top: 6px; padding: 6px 8px; border: 1px solid #ccc; font-size: 16px; }
+.remark input, .remark select { width: 100%; background: white; margin-top: 6px; padding: 6px 8px; border: 1px solid #ccc; font-size: 16px; }
+.self-profile .remark input, .self-profile .remark select { margin-top: 0; }
+.remark input[readonly] { background: #f5f5f5; color: #666; }
+.remark #id-limit { line-height: 1.6; color: #555; }
 .remark p { margin-top: 6px; font-size: 13px; }
 .remark #delete-message { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .remark button.delete[type="submit"] { background: #ededed; color: #c12626; }
@@ -502,6 +536,7 @@ textarea {
   .friend-notice .icon { width: 40px; height: 40px; }
   .thread[aria-current="true"] { background: transparent; }
   .details header { display: flex; }
+  .self-profile { padding: 10px 14px; }
   .back { display: inline-grid; width: 40px; height: 40px; }
   header { height: 52px; padding: 0 5px; }
   .profile { margin-top: 10px; }
