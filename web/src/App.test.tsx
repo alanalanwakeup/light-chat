@@ -300,6 +300,113 @@ describe('发送与接收', () => {
   })
 })
 
+describe('查找用户', () => {
+  async function prepare() {
+    const { user, enter, session, client } = setup()
+    const searchUser = vi.fn<NonNullable<Session['searchUser']>>()
+    const openChat = vi.fn<NonNullable<Session['openChat']>>().mockResolvedValue(31)
+    client.login.mockResolvedValueOnce({ ...session(), searchUser, openChat })
+    await enter()
+    await screen.findByRole('log')
+    const field = screen.getByLabelText('搜索会话')
+    const lookup = () => user.click(button('查找 LightChat ID'))
+    return { user, searchUser, openChat, field, lookup }
+  }
+
+  it('输入只过滤本地，点击查找或按回车才搜索，命中好友后清空搜索进入私聊', async () => {
+    const { user, field, lookup, searchUser, openChat } = await prepare()
+    searchUser.mockResolvedValueOnce({ kind: 'self' }).mockResolvedValueOnce({ kind: 'friend', id: 3 })
+    await user.type(field, 'lin')
+    expect(button(/Lin/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: /朋友甲/ })).not.toBeInTheDocument()
+    expect(searchUser).not.toHaveBeenCalled()
+    await lookup()
+    expect(await screen.findByText('不能添加自己')).toBeVisible()
+    expect(openChat).not.toHaveBeenCalled()
+    await user.clear(field)
+    await user.type(field, ' 003 {Enter}')
+    expect(searchUser).toHaveBeenLastCalledWith('003')
+    expect(openChat).toHaveBeenCalledWith(3)
+    expect(field).toHaveValue('')
+    expect(screen.getByRole('heading', { name: 'Lin' })).toBeVisible()
+  })
+
+  it('联系人中显示未找到或陌生人，空白和输入法回车不发请求，Esc 清空', async () => {
+    const { user, lookup, searchUser, openChat } = await prepare()
+    await user.click(button('联系人'))
+    const input = screen.getByLabelText('搜索联系人')
+    await user.type(input, '  {Enter}')
+    await user.type(input, 'nobody')
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(searchUser).not.toHaveBeenCalled()
+    searchUser.mockResolvedValueOnce({ kind: 'missing' }).mockResolvedValueOnce({
+      kind: 'stranger', user: { id: 11, name: '十一号', handle: '00000008' },
+    })
+    await lookup()
+    expect(await screen.findByText('无法找到该用户')).toBeVisible()
+    await user.clear(input)
+    await user.type(input, '00000008{Enter}')
+    expect(screen.getByText('十一号')).toBeVisible()
+    expect(screen.getByText('LightChat ID 00000008')).toBeVisible()
+    expect(screen.queryByText('没有匹配的联系人')).not.toBeInTheDocument()
+    expect(screen.queryByText('无法找到该用户')).not.toBeInTheDocument()
+    expect(openChat).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    expect(input).toHaveValue('')
+    expect(screen.queryByText('十一号')).not.toBeInTheDocument()
+  })
+
+  it('等待中不能重复提交，改词后旧结果不触发跳转也不覆盖新的查找', async () => {
+    const { user, field, searchUser, openChat } = await prepare()
+    const old = deferred<{ kind: 'friend', id: number }>()
+    searchUser.mockReturnValueOnce(old.promise).mockResolvedValueOnce({ kind: 'missing' })
+    await user.type(field, '3{Enter}{Enter}')
+    expect(searchUser).toHaveBeenCalledTimes(1)
+    await user.type(field, '9{Enter}')
+    await act(async () => old.resolve({ kind: 'friend', id: 3 }))
+    expect(openChat).not.toHaveBeenCalled()
+    expect(screen.getByText('无法找到该用户')).toBeVisible()
+    expect(field).toHaveValue('39')
+  })
+
+  it('清空后再次输入同一个编号也不接受上次的结果', async () => {
+    const { user, field, searchUser, openChat } = await prepare()
+    const old = deferred<{ kind: 'friend', id: number }>()
+    searchUser.mockReturnValueOnce(old.promise)
+    await user.type(field, '3{Enter}')
+    await user.click(button('清空搜索'))
+    await user.type(field, '3')
+    await act(async () => old.resolve({ kind: 'friend', id: 3 }))
+    expect(openChat).not.toHaveBeenCalled()
+    expect(button('查找 LightChat ID')).toBeEnabled()
+    expect(field).toHaveValue('3')
+  })
+
+  it('查找和打开会话失败均可重试，切换列表后忽略迟到的建聊结果', async () => {
+    const { user, field, lookup, searchUser, openChat } = await prepare()
+    const pending = deferred<number>()
+    searchUser.mockRejectedValueOnce(new Error()).mockResolvedValue({ kind: 'friend', id: 3 })
+    openChat.mockRejectedValueOnce(new Error()).mockReturnValueOnce(pending.promise)
+    await user.type(field, '3{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent('查找失败')
+    await lookup()
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法打开会话')
+    await lookup()
+    await user.click(button('联系人'))
+    await act(async () => pending.resolve(31))
+    expect(screen.getByLabelText('搜索联系人')).toHaveValue('')
+    expect(screen.queryByRole('log')).not.toBeInTheDocument()
+  })
+
+  it('离线演示保留本地过滤，不提供远程查找', async () => {
+    const { user } = setup()
+    await user.click(button('体验离线演示'))
+    await user.type(screen.getByLabelText('搜索会话'), '苏晴{Enter}')
+    expect(button(/苏晴/)).toBeVisible()
+    expect(screen.queryByRole('button', { name: '查找 LightChat ID' })).not.toBeInTheDocument()
+  })
+})
+
 describe('联系人资料', () => {
   it('显示备注、公开名字、性别和 ID，刷新资料后仍按备注进入私聊', async () => {
     const { client, session, enter, user } = setup()

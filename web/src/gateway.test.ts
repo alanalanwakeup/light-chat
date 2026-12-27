@@ -350,6 +350,74 @@ async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
 
+describe('查找用户', () => {
+  const eight = { uid: 8, name: '八号', lightchat_id: 'demoeight', sex: 2, relation_active: true, error: 0 }
+
+  it('去掉首尾空白后发送字符串 uid，命中好友不覆盖本方备注', async () => {
+    const { session } = await ready()
+    const result = session.searchUser!('  demoeight　')
+    expect(socket.last()).toEqual({ id: 1007, body: { uid: 'demoeight' } })
+    socket.reply(1008, eight)
+    expect(await result).toEqual({ kind: 'friend', id: 8 })
+    expect(session.contacts[0].name).toBe('甲')
+    session.close()
+  })
+
+  it('保留数字前导零，分别接受完整 ID 与数字回退，非好友资料不加入本地列表', async () => {
+    const { session } = await ready()
+    const exact = session.searchUser!('00000008')
+    const fallback = session.searchUser!('008')
+    expect(socket.last()).toEqual({ id: 1007, body: { uid: '00000008' } })
+    socket.reply(1008, { ...eight, uid: 11, name: '十一号', lightchat_id: '00000008', relation_active: false })
+    expect(await exact).toMatchObject({ kind: 'stranger', user: { id: 11, name: '十一号', handle: '00000008' } })
+    await flush()
+    expect(socket.last()).toEqual({ id: 1007, body: { uid: '008' } })
+    socket.reply(1008, eight)
+    expect(await fallback).toEqual({ kind: 'friend', id: 8 })
+    expect(session.contacts.map(peer => peer.id)).toEqual([8, 10])
+    expect(await session.conversations()).toHaveLength(1)
+    session.close()
+  })
+
+  it('本人、未命中、单向关系或本地好友缺失都不允许跳转', async () => {
+    const { session } = await ready()
+    const self = session.searchUser!('7')
+    socket.reply(1008, { ...eight, uid: 7, name: '七号', lightchat_id: 'demoseven', relation_active: false })
+    expect(await self).toEqual({ kind: 'self' })
+    const missing = session.searchUser!('demoeig')
+    socket.reply(1008, { error: 1011 })
+    expect(await missing).toEqual({ kind: 'missing' })
+    for (const target of [{ ...eight, relation_active: false }, { ...eight, uid: 11, lightchat_id: 'demoeleven' }]) {
+      const result = session.searchUser!(target.lightchat_id)
+      socket.reply(1008, target)
+      expect(await result).toMatchObject({ kind: 'stranger', user: { id: target.uid } })
+    }
+    session.close()
+  })
+
+  it.each([{ uid: 0 }, { uid: '8' }, { error: 1013 }, { lightchat_id: 'other' },
+    { name: null }, { relation_active: 'true' }])('拒绝错误、字段异常或目标不匹配的应答（用例 %#）', async fields => {
+    const { session } = await ready()
+    const result = session.searchUser!('demoeight')
+    socket.reply(1008, { ...eight, ...fields })
+    await expect(result).rejects.toThrow()
+    session.close()
+  })
+
+  it('断线后拒绝旧连接的结果，不发送无效输入或离线查找', async () => {
+    const { session } = await ready()
+    for (const value of [' ', 'a'.repeat(21), '甲', '1.5']) {
+      expect(await session.searchUser!(value)).toEqual({ kind: 'missing' })
+    }
+    const result = session.searchUser!('8')
+    socket.onclose?.()
+    await expect(result).rejects.toThrow()
+    await expect(session.searchUser!('8')).rejects.toThrow()
+    expect(socket.send).toHaveBeenCalledTimes(3)
+    session.close()
+  })
+})
+
 describe('联系人资料', () => {
   const active = { error: 0, uid: 7, friend_id: 8, relation_active: true }
 
