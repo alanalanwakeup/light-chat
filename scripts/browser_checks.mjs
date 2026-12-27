@@ -972,6 +972,110 @@ function readMailCode() {
   return code
 }
 
+async function verifyAvatarDownloads(left, right, profiles) {
+  const downloads = []
+  const observe = (request, response) => {
+    if (!request.url.startsWith('/media/get?')) return
+    response.once('finish', () => downloads.push([request.url, response.statusCode]))
+  }
+  server.httpServer.prependListener('request', observe)
+  const upload = async color => {
+    const png = await left.evaluate(value => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 300
+      const ctx = canvas.getContext('2d')
+      ctx.fillStyle = value
+      ctx.fillRect(0, 0, 300, 300)
+      return canvas.toDataURL().split(',')[1]
+    }, color)
+    await click(left, '头像')
+    await left.getByLabel('选择图片').setInputFiles({
+      name: 'color.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+    })
+    await visible(left.getByRole('group', { name: '移动或缩放选区' }))
+    await click(left, '确定')
+    await left.getByRole('dialog').waitFor({ state: 'hidden' })
+    const saved = profiles.at(-1)
+    assert.equal(saved.uid, 7)
+    assert.match(saved.icon, /^media:\/\/avatar\/avatar_[0-9a-f]{32}$/)
+    return '/media/get?file_id=' + saved.icon.split('/').at(-1)
+  }
+  const colorOf = async (page, selector, color) => {
+    await page.waitForFunction(({ selector, color }) => {
+      const images = [...document.querySelectorAll(selector)]
+      if (!images.length || !images[0].src.startsWith('blob:')) return false
+      const ctx = document.createElement('canvas').getContext('2d')
+      return images.every(image => {
+        if (image.src !== images[0].src || !image.naturalWidth) return false
+        ctx.drawImage(image, 0, 0, 1, 1)
+        return ctx.getImageData(0, 0, 1, 1).data[color] > 245
+      })
+    }, { selector, color })
+  }
+  const chat = '.message:not(.mine) .avatar'
+  const details = '.identity .avatar'
+  const fallback = await right.locator(chat).first().getAttribute('src')
+  const red = await upload('#ff0000')
+  await click(right, '返回会话列表')
+  await click(right, '联系人')
+  await click(right, /搭档.*@newid007/)
+  await verifyProfile(right, '搭档', '晨光 🌙', 'newid007', '女')
+  await colorOf(right, details + ', .contact .avatar', 0)
+  await shot(right, 'mobile-portrait')
+  await click(right, '发消息')
+  await right.setViewportSize({ width: 1280, height: 800 })
+  await visible(right.getByRole('log').getByText('收到回复', { exact: true }))
+  assert(await right.locator(chat).count() > 1)
+  await colorOf(right, '.thread .avatar, ' + chat, 0)
+  assert.deepEqual(downloads, [[red, 200]])
+  step(85)
+
+  await right.reload()
+  for (let i = 0; i < 80 && sockets.size > 1; i++) await delay(50)
+  await login(right, 'eleven', input.eleven)
+  await visible(right.getByRole('log').getByText('收到回复', { exact: true }))
+  await colorOf(right, '.thread .avatar, ' + chat, 0)
+  assert.deepEqual(downloads, [[red, 200], [red, 304]])
+  verifyRoutes()
+  step(86)
+
+  const blue = await upload('#0000ff')
+  assert.notEqual(red, blue)
+  await colorOf(right, chat, 0)
+  const missing = route => route.fulfill({ status: 404, json: { error: 404 } })
+  const target = new URL(blue, input.origin).href
+  await right.route(target, missing)
+  const failed = right.waitForResponse(response => response.url() === target && response.status() === 404)
+  await click(right, '联系人')
+  await click(right, '联系人分组')
+  await verifyProfile(right, '搭档', '晨光 🌙', 'newid007', '女')
+  await failed
+  assert.equal(await right.locator(details).getAttribute('src'), fallback)
+  await right.unroute(target, missing)
+  await click(right, '发消息')
+  await visible(right.getByRole('log').getByText('收到回复', { exact: true }))
+  await colorOf(right, '.thread .avatar, ' + chat, 2)
+  assert.deepEqual(downloads.slice(2), [[blue, 200]])
+  await shot(right, 'portrait')
+  step(87)
+
+  await left.reload()
+  for (let i = 0; i < 80 && sockets.size > 1; i++) await delay(50)
+  await login(left, 'seven', input.seven)
+  await click(left, /同事/)
+  await visible(left.getByRole('log').getByText('收到回复', { exact: true }))
+  await colorOf(left, '.sidebar .avatar, .mine .avatar', 2)
+  await click(left, '账号设置')
+  await click(left, '个人信息')
+  await click(left, '头像')
+  await colorOf(left, '.sidebar .avatar, .portrait-row .avatar, dialog .avatar', 2)
+  await click(left, '取消')
+  assert.deepEqual(downloads.slice(2), [[blue, 200], [blue, 200]])
+  server.httpServer.removeListener('request', observe)
+  verifyRoutes()
+  step(88)
+}
+
 async function verifyRegistration(page, other) {
   await Promise.all([page.reload(), other.reload()])
   for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
@@ -1265,6 +1369,11 @@ async function verifyAvatar(page, registered, profiles, logins) {
   await logout()
   await open()
   assert.equal(logins.at(-1), upload.media_url)
+  await page.locator('.portrait-row .avatar[src^="blob:"]').waitFor()
+  assert(await portrait.evaluate(async image => {
+    await image.decode()
+    return image.naturalWidth === 300 && image.naturalHeight === 300
+  }))
   assert.deepEqual(await page.locator('.info-row bdi').allTextContents(), ['新朋友', registered.lightchat_id, '未知'])
   await logout()
   step(84)
@@ -1608,11 +1717,12 @@ async function check(browser) {
   step(50)
   await verifyReadd(left, right, requests, approvals, accepted)
   await verifyOwnProfile(left, right, profiles)
+  await verifyAvatarDownloads(left, right, profiles)
   const registered = await verifyRegistration(left, right)
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
   assert.equal(errors, 0)
-  step(85)
+  step(89)
 }
 
 let browser

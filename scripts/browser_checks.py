@@ -89,6 +89,10 @@ BROWSER_STEPS = [
     "窄屏 JPEG 转方形 PNG，四角保留，上传失败不修改本人头像",
     "重试只保存一次，资料、侧栏和预览立即显示新头像",
     "重新登录后头像地址、名字、ID 和性别保持一致",
+    "资料、联系人、会话和多条消息共享同一张已解码的好友头像",
+    "好友重新登录时携带缓存标记，权限通过后收到 304 并显示原图",
+    "换图后刷新资料，缺图时显示默认图，重新打开私聊可重试并显示新图",
+    "本人重新登录后侧栏、消息、资料与预览共用新图，两个账号分别请求",
     "浏览器无页面异常",
 ]
 
@@ -260,9 +264,9 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     registered = db.sql("SELECT uid FROM user WHERE email='sample@example.invalid' AND name='新朋友'", "lightchat")
     check("浏览器注册只写入一位新用户", len(registered) == 1 and registered[0].isdigit())
     uid = registered[0]
-    icon = db.sql(f"SELECT icon FROM user WHERE uid={uid}", "lightchat")[0]
-    check("浏览器更新的头像地址和保存的唯一 PNG 文件一致",
-          [f"media://avatar/{p.stem}" for p in (db.state / "FileServer" / "avatars").glob("*.png")] == [icon])
+    icons = set(db.sql(f"SELECT icon FROM user WHERE uid IN (7,{uid})", "lightchat"))
+    files = {f"media://avatar/{p.stem}" for p in (db.state / "FileServer" / "avatars").glob("*.png")}
+    check("两个账号的当前头像分别落盘，另保留换图前的文件", len(icons) == 2 and icons < files and len(files) == 3)
     sensitive.extend(value for value in db.redis(f"GET utoken_{uid}\nGET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
     deadline = time.monotonic() + 8
     while db.redis(f"EXISTS usession_{uid} uip_{uid} usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
