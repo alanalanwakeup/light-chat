@@ -6,7 +6,7 @@ const ticket = { uid: 7, error: 0, token: 'sample', ws_path: '/ws/node_a' }
 const login = {
   uid: 7, name: '七号', error: 0, lightchat_id: 'demoseven',
   friend_list: [
-    { uid: 8, name: '八号', remark: '甲', lightchat_id: 'demoeight' },
+    { uid: 8, name: '八号', remark: '甲', lightchat_id: 'demoeight', sex: 2 },
     { uid: 10, name: '十号', remark: '   ' },
   ],
 }
@@ -349,6 +349,63 @@ function history(ids: number[], more = false) {
 async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
+
+describe('联系人资料', () => {
+  const active = { error: 0, uid: 7, friend_id: 8, relation_active: true }
+
+  it('登录时分别保留公开名字和本方备注，缺少性别时使用未知', async () => {
+    const session = await connect()
+    expect(session.contacts).toMatchObject([
+      { name: '甲', remark: '甲', publicName: '八号', sex: 2 },
+      { name: '十号', remark: '', publicName: '十号', sex: 0 },
+    ])
+    session.close()
+  })
+
+  it('资料刷新同步到已有会话，服务端不能替换本方备注，随后省略的字段仍然保留', async () => {
+    const { session } = await ready()
+    for (const fields of [{ name: ' 新名字 ', lightchat_id: 'updated', sex: 1, remark: '其他' }, {}]) {
+      const check = session.refreshFriend!(8)
+      socket.reply(1046, { ...active, ...fields })
+      expect(await check).toBe(true)
+      expect(session.contacts[0]).toMatchObject({
+        name: '甲', remark: '甲', publicName: '新名字', handle: 'updated', sex: 1,
+      })
+      expect((await session.conversations())[0].peer).toEqual(session.contacts[0])
+    }
+    session.close()
+  })
+
+  it('空备注时跟随公开名字变化，清空名字后按 ID 显示且不把 ID 当成名字', async () => {
+    const { session } = await ready()
+    for (const [name, display, publicName] of [['新名字', '新名字', '新名字'], ['  ', 'demoten', ''], [undefined, 'demoten', '']]) {
+      const check = session.refreshFriend!(10)
+      socket.reply(1046, { ...active, friend_id: 10, name, lightchat_id: 'demoten' })
+      expect(await check).toBe(true)
+      expect(session.contacts[1]).toMatchObject({ name: display, publicName })
+    }
+    session.close()
+  })
+
+  it.each([0, 9, '1', null])('明确返回未知或异常性别时不沿用旧值（用例 %#）', async sex => {
+    const { session } = await ready()
+    const check = session.refreshFriend!(8)
+    socket.reply(1046, { ...active, name: ' ', sex })
+    expect(await check).toBe(true)
+    expect(session.contacts[0]).toMatchObject({ name: '甲', publicName: '', sex: 0 })
+    session.close()
+  })
+
+  it.each([{ friend_id: 10 }, { uid: 8 }, { relation_active: false }, { error: 1011 }])(
+    '身份不符、失效或失败的查询不覆盖资料（用例 %#）', async override => {
+      const { session } = await ready()
+      const check = session.refreshFriend!(8)
+      socket.reply(1046, { ...active, name: '其他', sex: 1, ...override })
+      expect(await check).toBe(false)
+      expect(session.contacts[0]).toMatchObject({ name: '甲', publicName: '八号', sex: 2 })
+      session.close()
+    })
+})
 
 describe('从联系人发起首次私聊', () => {
   const relation = { error: 0, uid: 7, friend_id: 10, relation_active: true,

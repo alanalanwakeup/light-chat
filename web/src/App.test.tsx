@@ -300,6 +300,56 @@ describe('发送与接收', () => {
   })
 })
 
+describe('联系人资料', () => {
+  it('显示备注、公开名字、性别和 ID，刷新资料后仍按备注进入私聊', async () => {
+    const { client, session, enter, user } = setup()
+    const current = session()
+    const peer = { id: 1, name: '朋友甲', remark: '朋友甲', publicName: '八号', sex: 2 as const, handle: 'demoeight' }
+    const messaging = new TextChat(account.id, vi.fn(), current.closed)
+    messaging.initialize(threads)
+    const online: Session = { ...current, messaging, contacts: [peer] }
+    client.login.mockResolvedValueOnce(online)
+    await enter()
+    await user.click(button('联系人'))
+    expect(screen.getByRole('heading', { name: '朋友甲' })).toBeVisible()
+    expect(screen.getByText('女')).toBeVisible()
+    expect(screen.getByText('名字')).toBeVisible()
+    expect(screen.getByText('八号')).toBeVisible()
+    expect(screen.getByText('demoeight')).toBeVisible()
+    act(() => {
+      const updated = { ...peer, publicName: '新名字', sex: 1 as const, handle: 'updated' }
+      online.contacts = [updated]
+      messaging.updatePeer(updated)
+    })
+    expect(screen.getByText('新名字')).toBeVisible()
+    expect(screen.getByText('男')).toBeVisible()
+    expect(screen.getByText('updated')).toBeVisible()
+    expect(screen.queryByText('八号')).not.toBeInTheDocument()
+    await user.click(button('发消息'))
+    expect(screen.getByRole('heading', { name: '朋友甲' })).toBeVisible()
+    expect(screen.queryByText('新名字')).not.toBeInTheDocument()
+  })
+
+  it('空备注时标题可与名字相同，切换到缺少公开资料的好友时不残留上一人的字段', async () => {
+    const { client, session, enter, user } = setup()
+    const contacts = [
+      { id: 1, name: '八号', publicName: '八号', handle: 'demoeight', sex: 2 as const },
+      { id: 5, name: '朋友乙' },
+    ]
+    client.login.mockResolvedValueOnce({ ...session(), contacts })
+    await enter()
+    await user.click(button('联系人'))
+    expect(screen.getByRole('heading', { name: '八号' })).toBeVisible()
+    expect(screen.getByText('八号', { selector: 'dd' })).toBeVisible()
+    await user.click(button('朋友乙'))
+    expect(screen.getByRole('heading', { name: '朋友乙' })).toBeVisible()
+    expect(screen.getByText('未知')).toBeVisible()
+    expect(screen.queryByText('名字')).not.toBeInTheDocument()
+    expect(screen.queryByText('LightChat ID')).not.toBeInTheDocument()
+    expect(screen.queryByText('女')).not.toBeInTheDocument()
+  })
+})
+
 describe('联系人发起私聊', () => {
   function prepare() {
     const ui = setup()
