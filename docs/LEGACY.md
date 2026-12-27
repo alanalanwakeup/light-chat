@@ -24,7 +24,7 @@ V1 之后按[邮箱验证码样本](#邮箱验证码样本)接回独立的 [Veri
 
 ## 构建和运行依赖
 
-- 五个服务使用 C++ 线程、Boost.Asio、Boost.System 和配置读取。除 [FileServer](BUILD.md#头像上传) 外，其他四个服务还用到 gRPC。文件服务使用 Boost.Beast、libpng、zlib、JsonCpp 和 hiredis。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
+- 五个服务使用 C++ 线程、Boost.Asio、Boost.System 和配置读取。除 [FileServer](BUILD.md#头像上传) 外，其他四个服务还用到 gRPC。文件服务使用 Boost.Beast、libpng、zlib、JsonCpp、hiredis 和 MySQL Connector/C++。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
 - 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为四个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。验证码服务另需 `curl/curl.h` 与支持 SMTP 的 libcurl。第三方头文件需能解析 `json/json.h`、`mysql_driver.h`、`cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
 - MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。[建表脚本](../sql/schema.sql) 包含 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。
 - 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Host/Port` 和 `StatusServer.Host/Port`。网关未指定 Host 时仅绑定回环地址。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。[双节点验收](BUILD.md#双节点集成检查)改用对端节的 `RPCSocket` 连接对方的 `SelfServer.RPCSocket`。每个进程的工作目录应独立于远端同步目录。
@@ -290,7 +290,20 @@ V1 之后按[邮箱验证码样本](#邮箱验证码样本)接回独立的 [Veri
 | 上传 | 确认裁剪，向 `/avatar/upload` 提交空 `file_id`、`file_name=avatar.png` 和 Base64 编码的 PNG 数据 `data` | 预览裁后图，显示正在上传。旧服务解码为空或超过 100 MiB 分别返回 1、5。网络错误或空地址提示「头像上传失败」，不发 1037 |
 | 保存 | 上传成功返回 `media_url=media://avatar/avatar_example` | 发送 1037 `{"uid":7,"icon":"media://avatar/avatar_example"}`。1038 成功后本人资料和重新登录的 1006 都有此地址，名字、ID、性别不变。保存失败提示「资料保存失败」 |
 
-旧上传接口允许自定文件编号，旧 1037 仅检查头像字符串长度。新版的身份、文件归属和尺寸限制单独验证。下载与好友展示留到 B22。
+旧上传接口允许自定文件编号，旧 1037 仅检查头像字符串长度。新版的身份、文件归属和尺寸限制单独验证。下载见下表。
+
+### 头像下载样本
+
+依据旧 Qt 的 `mediacache.cpp:35`、`fileclient.cpp:206`、`chatdialog.cpp:81`、`ChatItemBase.cpp:67` 和旧 `FileServer/LogicSystem.cpp:109`、`:446` 推导。七号和八号为双向好友，七号的 A 图为红色方形 PNG，编号 `avatar_1700000000000000_abcd`，B 图为蓝色，编号末尾改为 `def0`。
+
+| 场景 | 固定输入 | 预期结果 |
+| --- | --- | --- |
+| 本地资源 | 七号的 `icon` 为空，八号为 `:/res/head_2.jpg` | 依次显示 `head_1.jpg`、`head_2.jpg`，不下载 |
+| 首次加载 | 头像为 `media://avatar/avatar_1700000000000000_abcd`，本地无缓存 | 先显示第一张，再请求 `GET /media/get?file_id=avatar_1700000000000000_abcd`。文件服务读取对应的 `.bin`，Qt 存到 `media_cache` 并按控件大小显示红图 |
+| 命中与换图 | 七号重新登录，八号查看七号的会话和消息，之后七号改为 B，八号重新打开资料 | 同编号复用缓存。新编号独立取图，七号和八号看到的七号头像都改为蓝色 |
+| 缺图或失败 | 无本地缓存，服务端缺 A、网络失败、返回无法解码的内容或控件已销毁 | 缺文件返回 404。下载或解码失败保留第一张，已销毁的控件不更新 |
+
+旧版只检查文件编号，持久缓存直接复用。新版还需校验当前票据、已保存的头像和双向关系。重新登录时重新核对访问权限，不能因缓存命中绕过检查。
 
 ### M2.2 权限回归基线
 
