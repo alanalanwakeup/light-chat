@@ -1,3 +1,4 @@
+#include "WebSocketBridge.h"
 #include "LogicSystem.h"
 #include "Auth.h"
 #include "HttpConnection.h"
@@ -48,6 +49,8 @@ LogicSystem::LogicSystem() {
 		root["token"] = reply.token();
 		root["host"] = reply.host();
 		root["port"] = reply.port();
+		const auto path = lightchat::web::ConfiguredRoutes().PathFor(reply.host(), reply.port());
+		if (!path.empty()) root["ws_path"] = path;
 		std::string jsonstr = root.toStyledString();
 		beast::ostream(connection->_response.body()) << jsonstr;
 		return true;

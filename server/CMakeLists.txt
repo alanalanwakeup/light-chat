@@ -34,6 +34,7 @@ target_link_libraries(lightchat_redis PUBLIC lightchat_config "${hiredis_LIBRARY
 
 add_executable(GateServer GateServer/GateServer.cpp GateServer/AsioIOServicePool.cpp
     GateServer/CServer.cpp GateServer/HttpConnection.cpp GateServer/LogicSystem.cpp
+    GateServer/WebSocketBridge.cpp
     GateServer/MysqlDao.cpp GateServer/MysqlMgr.cpp GateServer/StatusGrpcClient.cpp)
 add_executable(StatusServer StatusServer/StatusServer.cpp StatusServer/RedisMgr.cpp
     StatusServer/StatusServiceImpl.cpp)
@@ -56,3 +57,9 @@ target_include_directories(lightchat_access PUBLIC ChatServer common)
 target_include_directories(lightchat_access SYSTEM PUBLIC "${JSON_INCLUDE}")
 target_link_libraries(lightchat_access PUBLIC "${jsoncpp_LIBRARY}")
 target_link_libraries(ChatServer PRIVATE lightchat_frame lightchat_redis lightchat_access)
+
+add_library(lightchat_web STATIC GateServer/WebProtocol.cpp)
+target_include_directories(lightchat_web PUBLIC GateServer)
+target_include_directories(lightchat_web SYSTEM PUBLIC "${JSON_INCLUDE}")
+target_link_libraries(lightchat_web PUBLIC lightchat_frame lightchat_config "${jsoncpp_LIBRARY}")
+target_link_libraries(GateServer PRIVATE lightchat_web)

@@ -1,3 +1,4 @@
+#include "WebSocketBridge.h"
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
@@ -9,6 +10,7 @@ int main()
 {
 	try
 	{
+		lightchat::web::ConfiguredRoutes();
 		MysqlMgr::GetInstance();
 		auto & gCfgMgr = ConfigMgr::Inst();
 		std::string gate_port_str = gCfgMgr["GateServer"]["Port"];

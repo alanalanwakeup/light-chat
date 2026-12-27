@@ -1,3 +1,4 @@
+#include "WebSocketBridge.h"
 #include "HttpConnection.h"
 #include "LogicSystem.h"
 HttpConnection::HttpConnection(boost::asio::io_context& ioc)
@@ -135,6 +136,20 @@ void HttpConnection::HandleReq() {
 	_response.version(_request.version());
 	//设置为短链接
 	_response.keep_alive(false);
+	if (beast::websocket::is_upgrade(_request)) {
+		// 只接受配置中的完整路径，不解码查询参数或从请求拼接地址。
+		const auto endpoint = lightchat::web::ConfiguredRoutes().Match(
+			std::string(_request.target()), std::string(_request[http::field::origin]));
+		if (!endpoint || _request.count(http::field::origin) != 1 ||
+			_request.body().size() != 0 || _buffer.size() != 0) {
+			_response.result(http::status::forbidden);
+			WriteResponse();
+			return;
+		}
+		deadline_.cancel();
+		lightchat::web::Upgrade(std::move(_socket), std::move(_request), *endpoint);
+		return;
+	}
 	// 允许所有来源访问（不安全的做法，实际应用中应限制来源）
 	_response.set(boost::beast::http::field::access_control_allow_origin, "*");
 	if (_request.method() == http::verb::get) {
