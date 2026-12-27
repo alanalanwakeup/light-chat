@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 import { TextChat } from './messages'
-import type { Account, ChatClient, Conversation, Session } from './client'
+import type { Account, ApplicationList, ChatClient, Conversation, Session } from './client'
 
 const account: Account = { id: 7, name: '测试用户' }
 const threads: Conversation[] = [
@@ -300,6 +300,107 @@ describe('发送与接收', () => {
   })
 })
 
+describe('新的朋友', () => {
+  const pending = { sender: { id: 11, name: '十一号', sex: 2 as const, handle: 'demoeleven' }, message: '第一次', added: false }
+  const added = { sender: { id: 1, name: '公开名字' }, message: '原申请', added: true }
+  async function open(initial: ApplicationList, relation: Account['relation'] = 'inactive') {
+    const { client, session, enter, user } = setup()
+    const active = session()
+    active.contacts = [{ id: 1, name: '朋友甲', relation: 'active' },
+      { id: 11, name: '同学', remark: '同学', relation }]
+    let data = initial
+    const subscribers = new Set<() => void>()
+    const retry = vi.fn()
+    active.applications = {
+      current: () => data, retry,
+      subscribe: update => { subscribers.add(update); return () => subscribers.delete(update) },
+    }
+    client.login.mockResolvedValueOnce(active)
+    await enter()
+    await user.click(button('联系人'))
+    return { user, retry, update: (next: ApplicationList) => act(() => {
+      data = next
+      for (const fn of subscribers) fn()
+    }) }
+  }
+
+  it('两组独立折叠，角标只计待处理，查看和更新单向好友申请时保留本方备注', async () => {
+    const { user, update } = await open({ state: 'ready', entries: [pending, added] })
+    expect(button('新的朋友')).toHaveAttribute('aria-expanded', 'false')
+    expect(button('联系人分组')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getAllByLabelText('1 条待处理好友申请')).toHaveLength(2)
+    await user.click(button('新的朋友'))
+    await user.click(button(/十一号.*等待验证/))
+    expect(screen.getByRole('heading', { name: '同学' })).toBeVisible()
+    const detail = screen.getByRole('region', { name: '申请详情' })
+    for (const value of ['十一号', 'demoeleven', '女', '验证消息', '第一次', '来源', '好友验证', '等待验证']) {
+      expect(detail).toHaveTextContent(value)
+    }
+    expect(screen.queryByRole('button', { name: '发消息' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+    update({ state: 'ready', entries: [{ ...pending, message: '第二次' }, added] })
+    expect(detail).toHaveTextContent('第二次')
+    expect(screen.getAllByLabelText('1 条待处理好友申请')).toHaveLength(2)
+    await user.click(button('联系人分组'))
+    await user.click(button('联系人分组'))
+    await user.click(button(/朋友甲.*已添加/))
+    expect(screen.getByRole('heading', { name: '朋友甲' })).toBeVisible()
+    expect(button('查看会话')).toBeVisible()
+    await user.click(button('新的朋友'))
+    expect(screen.queryByText('第二次')).not.toBeInTheDocument()
+  })
+
+  it('空列表、加载失败和重试分别显示，已处理的历史没有聊天入口', async () => {
+    const { user, retry, update } = await open({ state: 'loading', entries: [] })
+    await user.click(button('新的朋友'))
+    expect(screen.getByText('正在加载好友申请…')).toBeVisible()
+    update({ state: 'error', entries: [] })
+    await user.click(button('重新加载好友申请'))
+    expect(retry).toHaveBeenCalledOnce()
+    update({ state: 'ready', entries: [] })
+    expect(screen.getByText('暂无好友申请')).toBeVisible()
+    update({ state: 'ready', entries: [{ ...pending, message: '', added: true }] })
+    expect(screen.queryByLabelText(/条待处理好友申请/)).not.toBeInTheDocument()
+    await user.click(button(/十一号.*已添加/))
+    expect(screen.getByRole('region', { name: '申请详情' })).toHaveTextContent('请求添加你为好友')
+    expect(screen.queryByRole('button', { name: '发消息' })).not.toBeInTheDocument()
+  })
+
+  it.each(['checking', 'error'] as const)('关系核对处于 %s 时不能把单向好友的申请标为已添加', async status => {
+    const { user } = await open({ state: 'ready', entries: [pending] }, status)
+    await user.click(button('新的朋友'))
+    expect(screen.getAllByLabelText('1 条待处理好友申请')).toHaveLength(2)
+    await user.click(button(/十一号.*等待验证/))
+    expect(screen.getByRole('region', { name: '申请详情' })).toHaveTextContent('第一次')
+  })
+
+  it('重连后申请消失时返回联系人列表，窄屏不会停在空白详情页', async () => {
+    const { user, update } = await open({ state: 'ready', entries: [pending] })
+    await user.click(button('新的朋友'))
+    await user.click(button(/十一号.*等待验证/))
+    expect(screen.getByRole('main')).toHaveClass('opened')
+    update({ state: 'ready', entries: [] })
+    expect(screen.getByRole('main')).not.toHaveClass('opened')
+    expect(screen.getByText('暂无好友申请')).toBeVisible()
+  })
+
+  it('超过 99 时折叠显示角标，搜索与换号不保留申请详情', async () => {
+    const entries = Array.from({ length: 100 }, (_, id) => ({ ...pending, sender: { id: 20 + id, name: '样本' + id } }))
+    const { user } = await open({ state: 'ready', entries })
+    expect(screen.getAllByLabelText('100 条待处理好友申请')[0]).toHaveTextContent('99+')
+    await user.click(button('新的朋友'))
+    await user.click(button(/样本0.*等待验证/))
+    const search = screen.getByLabelText('搜索联系人')
+    await user.type(search, '朋友')
+    expect(screen.queryByRole('region', { name: '申请详情' })).not.toBeInTheDocument()
+    expect(button('朋友甲')).toBeVisible()
+    await user.click(button('账号设置'))
+    await user.click(button('退出登录'))
+    expect(screen.queryByLabelText(/条待处理好友申请/)).not.toBeInTheDocument()
+    expect(screen.queryByText('样本0')).not.toBeInTheDocument()
+  })
+})
+
 describe('在线好友申请通知', () => {
   it('更新提示不打断输入，切换到联系人仍可查看和关闭', async () => {
     const { user, client, enter, session, conversations } = setup()
@@ -559,6 +660,7 @@ describe('联系人资料', () => {
     client.login.mockResolvedValueOnce(online)
     await enter()
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     expect(screen.getByRole('heading', { name: '朋友甲' })).toBeVisible()
     expect(screen.getByText('女')).toBeVisible()
     expect(screen.getByText('名字')).toBeVisible()
@@ -587,6 +689,7 @@ describe('联系人资料', () => {
     client.login.mockResolvedValueOnce({ ...session(), contacts })
     await enter()
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     expect(screen.getByRole('heading', { name: '八号' })).toBeVisible()
     expect(screen.getByText('八号', { selector: 'dd' })).toBeVisible()
     await user.click(button('朋友乙'))
@@ -610,6 +713,7 @@ describe('修改好友备注', () => {
     client.login.mockResolvedValueOnce(online)
     await enter()
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     await user.click(button('更多操作'))
     await user.click(button('修改备注'))
     const dialog = screen.getByRole('dialog', { name: '修改备注' })
@@ -689,6 +793,7 @@ describe('修改好友备注', () => {
     const { user } = setup()
     await user.click(button('体验离线演示'))
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
   })
 })
@@ -713,6 +818,7 @@ describe('联系人发起私聊', () => {
     await enter()
     await screen.findByRole('log')
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     await user.click(button(/朋友乙/))
     expect(refreshFriend).toHaveBeenLastCalledWith(5)
     await user.dblClick(button('发消息'))
@@ -734,6 +840,7 @@ describe('联系人发起私聊', () => {
     openChat.mockRejectedValueOnce(new Error()).mockReturnValueOnce(opening.promise)
     await enter()
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     await user.click(button(/朋友乙/))
     await user.click(button('发消息'))
     expect(await screen.findByRole('alert')).toHaveTextContent('无法打开会话')
@@ -781,6 +888,7 @@ describe('桌面导航与输入工具', () => {
     expect(settings).toHaveAttribute('aria-expanded', 'false')
     await user.click(settings)
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument()
     expect(button('联系人')).toHaveAttribute('aria-pressed', 'true')
     await user.click(button(/朋友乙/))
@@ -917,6 +1025,7 @@ describe('会话', () => {
     await enter()
     await screen.findByRole('log')
     await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
     await user.click(button(/朋友乙/))
     expect(screen.getByText('尚未建立会话')).toBeVisible()
     expect(screen.queryByRole('button', { name: '查看会话' })).not.toBeInTheDocument()

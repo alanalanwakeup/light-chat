@@ -1,4 +1,5 @@
 import { friendTextProblem, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session } from './client'
+import { Applications } from './applications'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -81,6 +82,7 @@ class OnlineSession implements Session {
   private saving = new Map<number, Promise<void>>()
   private opening = new Map<number, Promise<number>>()
   private discovering = new Map<number, Promise<Conversation[]>>()
+  readonly applications: Applications
   readonly messaging: TextChat
   account: Account
   contacts: readonly Account[]
@@ -111,6 +113,7 @@ class OnlineSession implements Session {
     const info = identity(login, uid)
     this.account = info.account
     this.contacts = info.contacts
+    this.applications = new Applications(uid)
     this.messaging = new TextChat(uid, body => this.channel.send(1017, body), this.closed,
       (id, body) => this.channel.request(id, body))
     this.messaging.onUnknown = (id, sender, push) => void this.discover(id, sender, push)
@@ -119,13 +122,16 @@ class OnlineSession implements Session {
       if (friend) this.updateFriend({ ...friend, relation: 'inactive' })
     }
     this.watch(channel)
-    this.start(channel)
+    this.start(channel, login)
   }
 
   private watch(channel: Channel) {
     channel.closed.addEventListener('abort', () => {
       if (this.closed.aborted || this.channel !== channel) return
       if (channel.permanent) return this.close()
+      // 离线期间消息可能已更新，重连后通过申请列表恢复。
+      this.notices = []
+      for (const listener of this.noticeListeners) listener()
       this.applying.clear()
       this.saving.clear()
       this.opening.clear()
@@ -142,7 +148,8 @@ class OnlineSession implements Session {
     for (const listener of this.listeners) listener()
   }
 
-  private start(channel: Channel) {
+  private start(channel: Channel, login: Body) {
+    this.applications.connect(channel, login)
     channel.listenForFriendRequests(body => {
       const id = body.applyuid
       if (body.error !== 0 || (body.touid !== undefined && body.touid !== this.uid) ||
@@ -150,6 +157,8 @@ class OnlineSession implements Session {
           typeof body.desc !== 'string' || friendTextProblem(body.desc, '验证消息')) return
       const sender = profile({ uid: id, name: body.name, lightchat_id: body.lightchat_id })
       const notice = { sender, message: body.desc.trim() }
+      const sex = body.sex === 1 || body.sex === 2 ? body.sex : 0
+      this.applications.receive({ sender: { ...sender, sex }, message: notice.message, added: false })
       this.notices = [notice, ...this.notices.filter(item => item.sender.id !== id)]
       for (const listener of this.noticeListeners) listener()
     })
@@ -178,7 +187,7 @@ class OnlineSession implements Session {
       if (channel.closed.aborted) return
       if (login.error === 1002) return channel.close() // 节点暂时无法完成登录。
       const info = identity(login, this.uid)
-      this.start(channel)
+      this.start(channel, login)
       const items = await loadThreads(channel, this.uid, info.contacts)
       if (channel.closed.aborted) return
       this.account = info.account
@@ -366,6 +375,7 @@ class OnlineSession implements Session {
     this.connected = false
     this.ticket = ''
     this.listeners.clear()
+    this.applications.close()
     this.noticeListeners.clear()
     this.notices = []
     this.lifetime.abort()

@@ -5,6 +5,7 @@ import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { canMessage, textProblem } from './messages'
 import { ComposerTools, Sidebar } from './Tools'
+import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
 import { UserSearch } from './UserSearch'
 import { RemarkMenu } from './RemarkMenu'
 
@@ -70,7 +71,13 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const [attempt, setAttempt] = useState(0)
   const [directory, setDirectory] = useState(false)
   const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<number>()
+  const [selection, setSelected] = useState<number | { application: number }>()
+  const selected = typeof selection === 'number' ? selection : undefined
+  const applicantId = typeof selection === 'object' ? selection.application : undefined
+  const [expanded, setExpanded] = useState(false)
+  const [showApplications, setShowApplications] = useState(false)
+  const applications = useApplications(session)
+  const application = applications.entries.find(item => item.sender.id === applicantId)
   const [drafts, setDrafts] = useState<Record<number, string>>({})
   const [opening, setOpening] = useState<'pending' | 'error'>()
   const visit = useRef(0)
@@ -93,24 +100,32 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const people = contacts.filter(matches)
   const filtered = items.filter(item => matches(item.peer))
   const active = filtered.find(item => item.id === selected) ?? filtered[0]
-  const person = people.find(contact => contact.id === selected) ?? people[0]
+  const showPeople = expanded || !!query.trim()
+  const person = applicantId !== undefined ? application?.linked :
+    people.find(contact => contact.id === selected) ?? (showPeople ? people[0] : undefined)
   const related = items.find(item => item.peer.id === person?.id)
   const label = directory ? '联系人' : '会话'
   // 搜索区会展示远程结果，避免同时给出本地列表的空状态。
   const showLocalList = !session.searchUser || !query.trim() || (directory ? people : filtered).length > 0
   const visible = useSyncExternalStore(watchVisibility,
-    () => !document.hidden && (selected !== undefined || !narrow()?.matches))
-  const narrowDetail = useSyncExternalStore(watchVisibility, () => selected !== undefined && !!narrow()?.matches)
+    () => !document.hidden && (selection !== undefined || !narrow()?.matches))
+  const narrowDetail = useSyncExternalStore(watchVisibility, () => selection !== undefined && !!narrow()?.matches)
   const notice = session.friendNotices && <FriendNoticeBar notices={session.friendNotices} />
   const peerId = directory ? person?.id : active?.peer.id
+
+  useLayoutEffect(() => {
+    // 快照已不包含当前申请时，窄屏也要能回到列表。
+    if (applicantId !== undefined && applications.state === 'ready' && !application) setSelected(undefined)
+  }, [applicantId, application, applications.state])
 
   useLayoutEffect(() => {
     setOpening(undefined)
     if (visible && online && peerId && list.status === 'ready') void session.refreshFriend?.(peerId)
     return () => { visit.current++ }
-  }, [session, directory, peerId, selected, visible, online, list.status])
+  }, [session, directory, peerId, selection, visible, online, list.status])
 
   async function openChat() {
+    if (!person) return
     if (!session.openChat) {
       if (related) switchList(false, related.id)
       return
@@ -138,15 +153,23 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const back = () => setSelected(undefined)
 
   return (
-    <main className={selected === undefined ? 'inbox' : 'inbox opened'}>
-      <Sidebar session={session} online={online} directory={directory} switchList={switchList} onLogout={onLogout} />
+    <main className={selection === undefined ? 'inbox' : 'inbox opened'}>
+      <Sidebar session={session} pending={applications.pending} online={online} directory={directory} switchList={switchList} onLogout={onLogout} />
       <aside aria-label={label + '列表'}>
         <h1 className="sr-only">{label}</h1>
         <UserSearch session={session} label={label} query={query} selected={selected}
           ready={online && list.status === 'ready'} change={search} enterChat={id => switchList(false, id)} />
         {!narrowDetail && notice}
-        {directory && showLocalList && <div className="group-label">联系人</div>}
         <div className="threads">
+          {directory && !query.trim() && (
+            <>
+              <GroupLabel title="新的朋友" expanded={showApplications} count={applications.pending}
+                toggle={() => setShowApplications(!showApplications)} />
+              {showApplications && <NewFriends list={applications} selected={applicantId}
+                retry={online ? session.applications?.retry : undefined} choose={id => setSelected({ application: id })} />}
+              <GroupLabel title="联系人" expanded={expanded} toggle={() => setExpanded(!expanded)} />
+            </>
+          )}
           {!directory && list.status === 'loading' && <p role="status">正在加载会话…</p>}
           {!directory && online && list.status === 'error' && (
             <div className="notice" role="alert">
@@ -154,13 +177,13 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
               <button onClick={() => setAttempt(attempt + 1)}>重新加载</button>
             </div>
           )}
-          {showLocalList && (directory ? !people.length : list.status === 'ready' && !filtered.length) && (
+          {showLocalList && (directory ? showPeople && !people.length : list.status === 'ready' && !filtered.length) && (
             <div className="notice" role="status">
               <Inbox />{(directory ? contacts : items).length ? '没有匹配的' + label : '暂无' + label}
             </div>
           )}
-          {directory ? people.map(peer => (
-            <button key={peer.id} className="thread contact" aria-current={person.id === peer.id}
+          {directory ? showPeople && people.map(peer => (
+            <button key={peer.id} className="thread contact" aria-current={!application && person?.id === peer.id}
               onClick={() => setSelected(peer.id)}>
               <Avatar person={peer} />
               <span className="summary">
@@ -190,7 +213,18 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         </div>
       </aside>
       {narrowDetail && notice}
-      {directory && person ? (
+      {directory && application && !person ? (
+        <section className="chat details" aria-label="申请详情">
+          <header>
+            <button className="icon back" aria-label="返回联系人列表" onClick={back}><ArrowLeft /></button>
+            <h2>申请详情</h2>
+          </header>
+          <div className="profile">
+            <ContactIdentity person={applicantProfile(application)} />
+            <ApplicationDetails item={application} />
+          </div>
+        </section>
+      ) : directory && person ? (
         <section className="chat details">
           <header>
             <button className="icon back" aria-label="返回联系人列表" onClick={back}><ArrowLeft /></button>
@@ -231,7 +265,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   )
 }
 
-function ContactIdentity({ person, children }: { person: Account, children: React.ReactNode }) {
+function ContactIdentity({ person, children }: { person: Account, children?: React.ReactNode }) {
   const sex = person.sex ?? 0
   return (
     <div className="identity">

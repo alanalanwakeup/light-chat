@@ -263,7 +263,52 @@ time { flex: none; color: #888; font-size: 12px; }
 .notice button, .sync button { color: #157451; padding: 4px 8px; }
 
 /* 联系人 */
-.group-label { line-height: 42px; padding-left: 14px; }
+.group-label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  height: 42px;
+  padding: 0 14px 0 10px;
+  text-align: left;
+}
+.group-label svg { color: #666; }
+.group-label:hover { background: #ececed; }
+.group-hint { padding: 10px 16px 14px 30px; color: #777; font-size: 13px; }
+.group-hint button { margin-left: 8px; color: #157451; }
+.apply-count {
+  display: inline-block;
+  min-width: 18px;
+  line-height: 18px;
+  text-align: center;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: #fa5151;
+  color: white;
+  font-size: 11px;
+}
+.group-label .apply-count { margin-left: auto; }
+.sidebar .people { position: relative; }
+.people .apply-count { position: absolute; top: -6px; right: -6px; }
+.application { height: 60px; padding: 0 12px 0 14px; gap: 9px; }
+.application .avatar { width: 38px; height: 38px; }
+.application .summary { line-height: 22px; }
+.application .summary strong { font-size: 15px; }
+.application .summary span, .application .apply-status { font-size: 12px; }
+.apply-status { color: #138559; flex: none; }
+.apply-status[data-added="true"] { color: #777; }
+.profile .apply-details {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  gap: 14px 8px;
+  margin: 0;
+  line-height: 22px;
+  padding: 22px 0;
+  border-bottom: 1px solid #e7e7e7;
+}
+.apply-details dt { color: #777; }
+.apply-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.profile > .apply-status { text-align: center; padding: 24px 0; }
 .contact { height: 56px; gap: 14px; padding: 0 14px; }
 .contact .avatar { width: 38px; height: 38px; object-fit: contain; }
 .contact strong { font-size: 15px; }

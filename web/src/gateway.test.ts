@@ -57,7 +57,7 @@ function start() {
   return gateway.login(credentials, new AbortController().signal)
 }
 
-async function connect(info = login) {
+async function connect(info: typeof login & Record<string, unknown> = login) {
   const connecting = start()
   await vi.advanceTimersByTimeAsync(0)
   socket.open()
@@ -349,6 +349,108 @@ function history(ids: number[], more = false) {
 async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
+
+describe('新的朋友', () => {
+  const eight = { uid: 8, name: '八号', desc: '已通过', status: 1, sex: 2, lightchat_id: 'demoeight' }
+  const other = { uid: 11, name: '十一号', desc: '第一次', status: 0, lightchat_id: 'demoeleven' }
+  const push = { error: 0, applyuid: 11, desc: '第二次', name: '十一号', lightchat_id: 'demoeleven' }
+  const more = { ...login, apply_list: [eight], apply_cursor: '9007199254740993', apply_more: true }
+  const last = { uid: 7, error: 0, apply_list: [other], apply_cursor: '9007199254740994', apply_more: false }
+
+  it('兼容省略列表和只带登录快照的应答，同一人只保留最后的状态，忽略私人字段', async () => {
+    const empty = await connect()
+    expect(empty.applications!.current()).toEqual({ state: 'ready', entries: [] })
+    empty.close()
+    const session = await connect({ ...login, apply_list: [eight, { ...other, status: 1 },
+      { ...other, request_remark: '私有', remark: '私有' }] })
+    const result = session.applications!.current()
+    expect(result.entries.map(item => [item.sender.id, item.added])).toEqual([[8, true], [11, false]])
+    expect(JSON.stringify(result)).not.toContain('私有')
+    expect(socket.send).toHaveBeenCalledOnce()
+    session.close()
+  })
+
+  it('分页期间的推送先显示，不被迟到的旧记录覆盖，关闭提示不删除申请', async () => {
+    const session = await connect(more)
+    const list = session.applications!
+    expect(list.current().state).toBe('loading')
+    expect(socket.last()).toEqual({ id: 1047, body: { uid: 7, apply_cursor: more.apply_cursor } })
+    socket.reply(1011, push)
+    expect(list.current().entries.find(item => item.sender.id === 11)?.message).toBe('第二次')
+    socket.reply(1048, last)
+    await flush()
+    expect(list.current().state).toBe('ready')
+    expect(list.current().entries.map(item => item.message)).toEqual(['已通过', '第二次'])
+    session.friendNotices!.dismiss()
+    socket.reply(1011, { ...push, desc: '第三次' })
+    expect(list.current().entries.map(item => item.message)).toEqual(['已通过', '第三次'])
+    session.close()
+    expect(list.current().entries).toHaveLength(0)
+  })
+
+  it('登录帧空间不足从零开始，多页记录与其他请求交错时保持顺序', async () => {
+    const first = { ...login, apply_more: true, apply_cursor: '0' }
+    const session = await connect(first)
+    expect(socket.last()).toEqual({ id: 1047, body: { uid: 7, apply_cursor: '0' } })
+    const threads = session.conversations()
+    socket.reply(1048, more)
+    await flush()
+    expect(socket.last().id).toBe(1025)
+    socket.reply(1026, page)
+    await threads
+    await flush()
+    expect(socket.last().body.apply_cursor).toBe(more.apply_cursor)
+    socket.reply(1048, last)
+    await flush()
+    expect(session.applications!.current().entries).toHaveLength(2)
+    session.close()
+  })
+
+  it.each([{ error: 1013 }, { uid: 9 }, { apply_cursor: more.apply_cursor, apply_more: true },
+    { apply_cursor: '12a' }, { apply_cursor: '9223372036854775808' },
+    { apply_list: [], apply_more: true }, { apply_list: [{ ...other, uid: 7 }] }])(
+    '拒绝异常页且可从零手动重试，不影响私聊（用例 %#）', async fields => {
+      const session = await connect(more)
+      socket.reply(1048, { ...last, ...fields })
+      await flush()
+      expect(session.applications!.current().state).toBe('error')
+      expect(socket.close).not.toHaveBeenCalled()
+      session.applications!.retry()
+      session.applications!.retry()
+      await flush()
+      expect(socket.last()).toEqual({ id: 1047, body: { uid: 7, apply_cursor: '0' } })
+      socket.reply(1048, last)
+      await flush()
+      expect(session.applications!.current().state).toBe('ready')
+      expect(session.applications!.current().entries[0].sender.id).toBe(11)
+      session.close()
+    })
+
+  it('重连后用新登录快照恢复离线申请，旧连接不能补入迟到的页', async () => {
+    const session = await connect(more)
+    socket.reply(1011, push)
+    expect(session.friendNotices!.current()?.message).toBe('第二次')
+    const old = socket.onmessage!
+    socket.onclose?.()
+    await vi.advanceTimersByTimeAsync(1000)
+    socket.open()
+    socket.reply(1006, { ...login, apply_list: [{ ...other, desc: '离线申请' }] })
+    await flush()
+    socket.reply(1026, page)
+    await flush()
+    old({ data: JSON.stringify({ id: 1048, body: last }) })
+    expect(session.applications!.current().entries.map(item => item.message)).toEqual(['离线申请'])
+    expect(session.friendNotices!.current()).toBeUndefined()
+    session.close()
+  })
+
+  it('登录时查库失败不伪装成空列表', async () => {
+    const info = { ...login, apply_error: 1013 }
+    const session = await connect(info)
+    expect(session.applications!.current().state).toBe('error')
+    session.close()
+  })
+})
 
 describe('在线好友申请通知', () => {
   const notice = { error: 0, applyuid: 11, name: '十一号', lightchat_id: '00000008', desc: '你好 🌙', icon: '', sex: 0 }

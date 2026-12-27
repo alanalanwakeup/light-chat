@@ -68,7 +68,21 @@ export interface FriendNotice {
   message: string
 }
 
+export interface FriendApplication extends FriendNotice {
+  added: boolean
+}
+
+export interface ApplicationList {
+  state: 'loading' | 'ready' | 'error'
+  entries: readonly FriendApplication[]
+}
+
 export interface Session {
+  applications?: {
+    current(): ApplicationList
+    subscribe(listener: () => void): () => void
+    retry(): void
+  }
   friendNotices?: {
     current(): FriendNotice | undefined
     subscribe(listener: () => void): () => void
