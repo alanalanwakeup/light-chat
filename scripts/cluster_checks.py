@@ -1,4 +1,4 @@
-"""双节点实测。固定输入为私聊 9 和消息 41 至 45，输出仅记录检查名称。"""
+"""双节点实测。原私聊 9 的消息编号与审批初始消息交错，输出仅记录检查名称。"""
 
 import time
 
@@ -140,10 +140,51 @@ def verify_cluster(db, connect, ticket, check, marker):
     check("推送失败后重新登录只取最新申请且不含私人备注", len(entries) == 1
           and entries[0]["uid"] == 8 and entries[0]["desc"] == "更新申请"
           and entries[0]["status"] == 0 and "remark" not in entries[0] and "request_remark" not in entries[0])
+    # 两个节点都持有对方的待处理申请。先发送两份审批，再读应答，不预设谁先提交。
+    for recipient, applicant in [(8, 10), (10, 8)]:
+        clients[recipient].sendall(frame(1013, {"fromuid": recipient, "touid": applicant, "remark": "球友"}))
+    # 跨节点推送可以早于本节点的审批应答。
+    replies, notices = {}, {}
+    for uid in (8, 10):
+        code, data = receive_frame(clients[uid])
+        if code == 1015:
+            notices[uid] = data
+            code, data = receive_frame(clients[uid])
+        if code != 1014:
+            raise RuntimeError("相互审批应答编号异常")
+        replies[uid] = data
+    check("双节点相互审批仅一次成功", sorted(reply["error"] for reply in replies.values()) == [0, 1017])
+    winner = 8 if replies[8]["error"] == 0 else 10
+    peer = 10 if winner == 8 else 8
+    check("重复审批只返回失效状态，成功方只收到本方备注", replies[peer] == {"error": 1017}
+          and replies[winner].get("uid") == peer and replies[winner].get("remark") == "球友"
+          and marker not in str(replies))
+    if peer not in notices:
+        notices[peer] = response(clients[peer], 1015)
+    profile = ("八号", "demoeight") if winner == 8 else ("Ten", "demoten")
+    check("跨节点通过通知只发给原申请人，备注分离且消息时间一致", notices == {peer: {
+        "error": 0, "fromuid": winner, "touid": peer, "name": profile[0], "lightchat_id": profile[1],
+        "icon": "", "sex": 0, "remark": marker, "thread_id": replies[winner]["thread_id"],
+        "chat_datas": replies[winner]["chat_datas"],
+    }})
+    for uid in (winner, peer):
+        check("相互审批没有多余通知", request(clients[uid], 1023, {"fromuid": uid}) == {"error": 0})
+    remarks = {winner: "球友", peer: marker}
+    check("相互审批仅处理成功的一条申请，双方备注来自同一笔事务", db.sql("""
+        SELECT to_uid FROM friend_apply WHERE status=1;
+        SELECT self_id,friend_id,remark FROM friend
+        WHERE (self_id,friend_id) IN ((8,10),(10,8)) AND status=1 ORDER BY self_id;
+    """, "lightchat") == [str(winner), f"8\t10\t{remarks[8]}", f"10\t8\t{remarks[10]}"])
     clients.pop(10).close()
     wait_for("重新登录后退出释放路由", f"EXISTS uip_10 usession_10\n{counts}", ["0", "1", "1"])
-    send(44, 7, 8)
-    send(45, 8, 7)
+    desc = "第二次" if peer == 10 else "更新申请"
+    check("相互审批只建一条私聊，初始消息取自成功的申请", db.sql("""
+        SELECT thread_id FROM private_chat WHERE user1_id=8 AND user2_id=10;
+        SELECT message_id,sender_id,recv_id,content FROM chat_message WHERE thread_id<>9 ORDER BY message_id;
+    """, "lightchat") == [str(replies[winner]["thread_id"]), f"44\t{peer}\t{winner}\t{desc}",
+                           f"45\t{winner}\t{peer}\tWe are friends now!"])
+    send(46, 7, 8)
+    send(47, 8, 7)
     history(7, 0)
     history(8, 0)
     rows = db.sql("""
@@ -151,6 +192,46 @@ def verify_cluster(db, connect, ticket, check, marker):
         FROM chat_message WHERE thread_id=9 ORDER BY message_id
     """, "lightchat", "lightchat_app")
     check("五条消息逐条匹配 MySQL", rows == ["\t".join(map(str, row)) for row in expected])
+    # 用临时库模拟关系失效后的新一轮申请，十号仍处于离线状态。
+    tid = replies[winner]["thread_id"]
+    for stale in (False, True):
+        db.sql("""
+            UPDATE friend SET status=0 WHERE self_id=10 AND friend_id=8;
+            INSERT INTO friend_apply(from_uid,to_uid,descs,request_remark) VALUES (10,8,'重新申请','队友');
+        """, "lightchat")
+        if stale:
+            db.redis("SET uip_10 node_b")
+        result = request(clients[8], 1013, {"fromuid": 8, "touid": 10, "remark": "同学"})
+        check("申请人离线或残留路由投递失败不撤销审批",
+              result.get("error") == 0 and result.get("thread_id") == tid
+              and request(clients[8], 1023, {"fromuid": 8}) == {"error": 0})
+        db.redis("DEL uip_10")
+        info = login(10, "node_b", reconnect=True)
+        check("重连补回联系人和反向申请已添加状态",
+              [p["remark"] for p in info["friend_list"] if p["uid"] == 8 and p["relation_active"]] == ["队友"]
+              and [r["status"] for r in info["apply_list"] if r["uid"] == 8] == [1])
+        threads = request(clients[10], 1025, {"uid": 10, "thread_id": 0})["threads"]
+        page = request(clients[10], 1029, {"thread_id": tid, "message_id": 0})
+        count = 3 if stale else 2
+        check("重连后历史和未读各只统计一次",
+              [(r["unread_count"], r["latest_message_id"]) for r in threads if r["thread_id"] == tid]
+              == [(count, result["chat_datas"][-1]["msg_id"])]
+              and len(page["chat_datas"]) == count * 2
+              and page["chat_datas"][-2:] == [{**m, "unique_id": 0} for m in result["chat_datas"]])
+        if stale:
+            # 两个节点都在线时，旧版空验证申请只有一条确认消息。
+            db.sql("""
+                UPDATE friend SET status=0 WHERE self_id=10 AND friend_id=8;
+                INSERT INTO friend_apply(from_uid,to_uid,descs,request_remark) VALUES (10,8,'','旧友');
+            """, "lightchat")
+            confirmation = request(clients[8], 1013, {"fromuid": 8, "touid": 10, "remark": "同学"})
+            notice = response(clients[10], 1015)
+            check("空验证申请跨节点仅通知一条确认消息",
+                  notice["thread_id"] == tid and notice["remark"] == "旧友"
+                  and notice["chat_datas"] == confirmation["chat_datas"]
+                  and [(m["sender"], m["msg_content"]) for m in notice["chat_datas"]] == [(8, "We are friends now!")])
+        clients.pop(10).close()
+        wait_for("补取后释放路由", f"EXISTS uip_10 usession_10\n{counts}", ["0", "1", "1"])
     for client in clients.values():
         client.close()
     wait_for("两端退出后会话、路由和计数清零",

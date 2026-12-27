@@ -287,8 +287,8 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
                 "text_array": [{"unique_id": "probe", "content": marker}]}
         check("拒绝" + label, request(sock, 1017, data)["error"] == 1017)
     check("拒绝后消息和游标未变化", db.sql("""
-        SELECT COUNT(*) FROM chat_message;
-        SELECT user_id,last_read_message_id FROM chat_thread_read_state ORDER BY user_id;
+        SELECT COUNT(*) FROM chat_message WHERE thread_id=9;
+        SELECT user_id,last_read_message_id FROM chat_thread_read_state WHERE thread_id=9 ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
 
 
@@ -395,7 +395,170 @@ def verify_applications(db, seven, ten, connect, ticket, check, sensitive):
         SELECT COUNT(*) FROM friend WHERE self_id=8 AND friend_id=10 AND status=1;
         SELECT COUNT(*) FROM private_chat;
     """, "lightchat") == ["0", "1"])
+    verify_approvals(db, ten, eight, seven, connect, check, sensitive, rows)
     db.sql("UPDATE friend SET status=0 WHERE self_id=10 AND friend_id=8", "lightchat")
+
+
+def verify_approvals(db, ten, eight, seven, connect, check, sensitive, rows):
+    def approve(sock=ten, uid=10, target=20, remark="同学", **extra):
+        return request(sock, 1013, {"fromuid": uid, "touid": target, "remark": remark, **extra})
+
+    invalid = {"error": 1011}
+    rejected = {"error": 1017}
+    check("未登录和代他人审批均被拒绝", approve(connect()) == approve(seven) == invalid)
+    check("拒绝本人及不存在的申请人", approve(target=10) == approve(target=999) == invalid)
+    check("没有对应方向的申请不能审批", approve(eight, 8, 20) == rejected)
+    check("拒绝指定对方备注或非文本备注", approve(request_remark="其他") == approve(remark=1) == {"error": 1001})
+    limit = "好" * 85
+    check("审批拒绝空白、多行和超长备注", all(approve(remark=value) == invalid
+          for value in ["　 ", "多\n行", limit + "a"]))
+    check("原申请私人备注为空不能通过", approve() == rejected)
+    db.sql("""
+        UPDATE friend_apply SET request_remark='旧备注' WHERE from_uid IN (20,21) AND to_uid=10;
+        INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark,status)
+        VALUES (21,10,'已处理','其他',1),(20,10,'最新','申请方备注',0);
+        INSERT INTO friend (self_id,friend_id,remark,status,deleted_at) VALUES (20,10,'旧值',0,NOW());
+    """, "lightchat")
+    check("最新已处理时不通过更早的待处理记录", approve(target=21) == rejected)
+
+    def state():
+        return db.sql("""
+            SELECT status FROM friend_apply WHERE from_uid=20 AND to_uid=10 ORDER BY id;
+            SELECT self_id,remark,status,deleted_at IS NULL FROM friend
+            WHERE (self_id=20 AND friend_id=10) OR (self_id=10 AND friend_id=20) ORDER BY self_id;
+        """, "lightchat")
+
+    # 第一条好友记录是新增，第二条才触发更新，确认整个事务回滚。
+    db.sql("""CREATE TRIGGER reject_second BEFORE UPDATE ON friend FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test';""", "lightchat")
+    check("第二条关系写入失败时撤销第一条关系及审批", approve() == {"error": 1014}
+          and state() == ["0", "0", "20\t旧值\t0\t0"])
+    db.sql("DROP TRIGGER reject_second", "lightchat")
+
+    def counts():
+        return db.sql("""
+            SELECT COUNT(*) FROM chat_thread;
+            SELECT COUNT(*) FROM private_chat;
+            SELECT COUNT(*) FROM chat_message;
+        """, "lightchat")
+
+    db.sql("""CREATE TRIGGER reject_chat BEFORE INSERT ON private_chat FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("私聊写入失败不能留下空线程或新关系", approve() == {"error": 1014}
+          and state() == ["0", "0", "20\t旧值\t0\t0"] and counts() == ["1", "1", "1"])
+    db.sql("DROP TRIGGER reject_chat", "lightchat")
+
+    # 先让验证消息入库，再让确认消息失败。不能留下孤立线程、消息或好友。
+    db.sql("""
+        DELIMITER $$
+        CREATE TRIGGER reject_welcome BEFORE INSERT ON chat_message FOR EACH ROW
+        BEGIN
+            IF NEW.sender_id=10 THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
+            END IF;
+        END$$
+        DELIMITER ;
+    """, "lightchat")
+    check("第二条初始消息失败时撤销审批、好友、会话和验证消息", approve() == {"error": 1014}
+          and state() == ["0", "0", "20\t旧值\t0\t0"] and counts() == ["1", "1", "1"])
+    db.sql("DROP TRIGGER reject_welcome", "lightchat")
+
+    def initial(reply, profile, sock, recipient, desc, thread=None, old=(), read=0):
+        tid = reply.get("thread_id")
+        if not isinstance(tid, int) or tid <= 0 or (thread and tid != thread):
+            return False
+        page = request(sock, 1029, {"thread_id": tid, "message_id": 0})
+        history = page.get("chat_datas", [])
+        expected = ([(profile["uid"], desc)] if desc else []) + [(recipient, "We are friends now!")]
+        if [(m["sender"], m["msg_content"]) for m in history] != [*old, *expected]:
+            return False
+        items = history[len(old):]
+        if not all(m["thread_id"] == tid and m["status"] == 2 and m["unique_id"] == 0
+                   and m["msg_id"] > 0 and "client_id" not in m and m["chat_time"] for m in items):
+            return False
+        return reply == {**profile, "error": 0, "thread_id": tid, "icon": "", "sex": 0,
+                         **({"last_read_message_id": read} if read else {}),
+                         "chat_datas": [{**m, "unique_id": ""} for m in items]}
+
+    expected = ["0", "1", f"10\t{limit}\t1\t1", "20\t申请方备注\t1\t1"]
+    created = approve(remark=limit)
+    check("失败后重试允许 255 字节并恢复软删除关系", state() == expected and initial(created, {
+        "uid": 20, "name": "样本", "lightchat_id": "sample20", "remark": limit,
+    }, ten, 10, "最新"))
+    check("重复通过不可覆盖备注或重复写入初始消息", approve() == rejected and state() == expected
+          and counts() == ["2", "2", "3"])
+    check("审批后手动发起私聊仍使用同一线程",
+          request(ten, 1027, {"uid": 10, "other_id": 20}).get("thread_id") == created["thread_id"])
+
+    # 只在一次性鉴权库模拟升级前的大号在前记录。正常升级会将其转为小号在前。
+    db.sql("""
+        UPDATE user SET icon=REPEAT('x',32001) WHERE uid=22;
+        UPDATE friend_apply SET request_remark='同桌',descs='' WHERE from_uid=22 AND to_uid=10;
+        INSERT INTO chat_thread (thread_id) VALUES (70),(71);
+        ALTER TABLE private_chat ALTER CHECK private_chat_chk_1 NOT ENFORCED;
+        INSERT INTO private_chat (thread_id,user1_id,user2_id) VALUES (70,22,10),(71,8,10);
+        INSERT INTO chat_message (message_id,thread_id,sender_id,recv_id,content,status)
+        VALUES (100,70,22,10,'以前',2),(101,71,10,8,'旧消息',2);
+        INSERT INTO chat_thread_read_state (user_id,thread_id,last_read_message_id) VALUES (10,70,100),(10,71,101);
+    """, "lightchat")
+    check("超大头像和空验证消息仍复用反序私聊，只追加确认并保留已读", initial(approve(target=22), {
+        "uid": 22, "name": "样本", "lightchat_id": "sample22", "remark": "同学",
+    }, ten, 10, "", 70, [(22, "以前")], 100))
+    db.sql("""
+        UPDATE private_chat SET user1_id=10,user2_id=22 WHERE thread_id=70;
+        ALTER TABLE private_chat ALTER CHECK private_chat_chk_1 ENFORCED;
+    """, "lightchat")
+
+    before = rows()
+    remark = "球友 🌙" + secrets.token_hex(8)
+    sensitive.append(remark)
+    db.sql("""CREATE TRIGGER reject_online BEFORE INSERT ON chat_message FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("双方在线时审批回滚不推送", approve(eight, 8, 10) == {"error": 1014}
+          and request(ten, 1023, {"fromuid": 10}) == {"error": 0})
+    db.sql("DROP TRIGGER reject_online", "lightchat")
+    approved = approve(eight, 8, 10, "　" + remark + " ")
+    check("单向关系可通过，复用已有私聊且仅回传本方备注", initial(approved, {
+        "uid": 10, "name": "Ten", "lightchat_id": "demoten", "remark": remark,
+    }, eight, 8, "我是 Ten", 71, [(10, "旧消息")]))
+    check("同节点申请人收到自己的备注、已读位置和两条初始消息", response(ten, 1015) == {
+        "error": 0, "fromuid": 8, "touid": 10, "name": "八号", "sex": 0, "icon": "",
+        "lightchat_id": "demoeight", "remark": "八号", "thread_id": 71, "last_read_message_id": 101,
+        "chat_datas": approved["chat_datas"],
+    })
+    check("重复审批不重发通知", approve(eight, 8, 10) == rejected
+          and request(ten, 1023, {"fromuid": 10}) == {"error": 0})
+    check("只通过最新一条，双向好友不能再用反向申请改备注", rows() == before[:-1] + [before[-1][:-1] + "1"]
+          and approve(target=8) == rejected and db.sql("""
+              SELECT status FROM friend_apply WHERE from_uid=8 AND to_uid=10;
+              SELECT remark FROM friend WHERE self_id=8 AND friend_id=10 AND status=1;
+              SELECT remark FROM friend WHERE self_id=10 AND friend_id=8 AND status=1;
+              SELECT COUNT(*) FROM private_chat;
+          """, "lightchat") == ["0", remark, "八号", "4"])
+    page = request(eight, 1047, {"uid": 8, "apply_cursor": "0"})
+    check("通过后申请页显示已添加", page.get("error") == 0 and len(page["apply_list"]) == 1
+          and page["apply_list"][0]["uid"] == 10 and page["apply_list"][0]["status"] == 1)
+
+    def unread(sock, uid, tid):
+        page = request(sock, 1025, {"uid": uid, "thread_id": 0})
+        return [item["unread_count"] for item in page["threads"] if item["thread_id"] == tid]
+
+    check("审批不代读，旧未读保留且只统计对方发来的消息",
+          unread(ten, 10, 70) == [0] and unread(ten, 10, 71) == [1] and unread(eight, 8, 71) == [2])
+    # 模拟双方关系已失效。这次换编号较大的十号通过八号的申请。
+    db.sql("UPDATE friend SET status=0 WHERE self_id=8 AND friend_id=10", "lightchat")
+    prior = [(10, "旧消息"), (10, "我是 Ten"), (8, "We are friends now!")]
+    reverse = approve(target=8)
+    check("换方向通过仍复用原线程并保留全部旧消息", initial(reverse, {
+        "uid": 8, "name": "八号", "lightchat_id": "demoeight", "remark": "同学",
+    }, ten, 10, "我是 八号", 71, prior, 101) and counts() == ["4", "4", "10"])
+    check("换方向通知只带八号的备注和新消息，不携带十号的已读位置", response(eight, 1015) == {
+        "error": 0, "fromuid": 10, "touid": 8, "name": "Ten", "sex": 0, "icon": "",
+        "lightchat_id": "demoten", "remark": "Ten", "thread_id": 71, "chat_datas": reverse["chat_datas"],
+    })
+    check("两轮确认分别入库，不共用客户端重试标识", db.sql("""
+        SELECT sender_id,recv_id,unique_id IS NULL FROM chat_message WHERE thread_id=71 ORDER BY message_id;
+    """, "lightchat") == ["10\t8\t1", "10\t8\t1", "8\t10\t1", "8\t10\t1", "10\t8\t1"])
 
 
 def verify_search(db, client, outsider, check):
