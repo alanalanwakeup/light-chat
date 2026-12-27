@@ -1,4 +1,5 @@
 #include "Access.h"
+#include "HistoryPage.h"
 #include "Auth.h"
 #include "LogicSystem.h"
 #include "MysqlMgr.h"
@@ -455,37 +456,10 @@ void LogicSystem::LoadChatMsg(std::shared_ptr<CSession> session,
 	auto thread_id = root["thread_id"].asInt();
 	auto message_id = root["message_id"].asInt();
 
-	Json::Value  rtvalue;
-	rtvalue["error"] = ErrorCodes::Success;
-	rtvalue["thread_id"] = thread_id;
-
-	Defer defer([this, &rtvalue, session]() {
-		std::string return_str = rtvalue.toStyledString();
-		session->Send(return_str, ID_LOAD_CHAT_MSG_RSP);
-		});
-
-	int page_size = 10;
-	std::shared_ptr<PageResult> res = MysqlMgr::GetInstance()->LoadChatMsg(thread_id, message_id, page_size);
-	if (!res) {
-		rtvalue["error"] = ErrorCodes::LOAD_CHAT_FAILED;
-		return;
-	}
-
-	rtvalue["last_message_id"] = res->next_cursor;
-	rtvalue["load_more"] = res->load_more;
-	for (auto& chat : res->messages) {
-		Json::Value  chat_data;
-		chat_data["sender"] = chat.sender_id;
-		chat_data["msg_id"] = chat.message_id;
-		chat_data["thread_id"] = chat.thread_id;
-		chat_data["unique_id"] = 0;
-		chat_data["msg_content"] = chat.content;
-		chat_data["chat_time"] = chat.chat_time;
-		chat_data["status"] = chat.status;
-		rtvalue["chat_datas"].append(chat_data);
-	}
-
+	const auto page = MysqlMgr::GetInstance()->LoadChatMsg(thread_id, message_id, 10);
+	session->Send(lightchat::EncodeHistory(thread_id, uid, page.get()), ID_LOAD_CHAT_MSG_RSP);
 }
+
 void LogicSystem::MarkThreadRead(std::shared_ptr<CSession> session,
 	int uid, const Json::Value& root) {
 	Json::Value rtvalue;
