@@ -75,11 +75,21 @@ BROWSER_STEPS = [
     "ID 占用可重试，格式化保存后窄屏只读并提示下次日期",
     "好友刷新保留备注，旧 ID 未命中，新 ID 进入原私聊并保留历史",
     "本人重新登录后保留新 ID、下次日期、好友备注和历史",
+    "注册页校验邮箱，获取后开始倒计时，响应不含验证码",
+    "窄屏忘记密码页显示拒收及成功提示，不回填验证码",
+    "倒计时十秒后可重发，修改邮箱清空旧输入，返回登录仍可用",
+    "注册表单校验名字和确认密码，窄屏两处口令可独立显隐",
+    "错误验证码清空后可重试，写库失败保留表单",
+    "回车提交成功，等待五秒回到登录页，只有邮箱预填",
+    "新账号登录后没有会话，个人信息与注册的随机 ID、头像一致",
+    "重置表单核对 ID 和新密码，窄屏可收码并切换显隐",
+    "身份不匹配保留表单，改正后回车重置并主动返回登录",
+    "旧口令被拒绝，新口令可登录，名字与 ID 保持不变",
     "浏览器无页面异常",
 ]
 
 
-def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle, two_nodes):
+def verify_browser(db, gate, origin, preview, work, check, sensitive, inbox, check_idle, two_nodes):
     root = db.state.parent
     review = root / "deps/web-review"
     if review.resolve() != review or not (review / "node_modules/playwright").is_dir():
@@ -90,6 +100,9 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     env.pop("LD_LIBRARY_PATH", None)
     marker = secrets.token_hex(12)
     eleven = secrets.token_hex(24)
+    signup = secrets.token_hex(7)
+    reset = secrets.token_hex(6) + "!@"
+    sensitive.extend([signup, reset])
     sensitive.extend([marker, eleven, "再联系", "旧消息甲", "旧消息乙", "保留草稿", "收到回复"])
     messages = [marker + suffix for suffix in ("合成文本🌙", "回复\n第二行", "再次发送")]
     messages.extend(f"{marker}分页文本{index}" for index in range(10))
@@ -118,6 +131,12 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
         UPDATE user SET sex=1 WHERE uid=7;
         UPDATE user SET sex=2 WHERE uid=8;
         DELIMITER $$
+        CREATE TRIGGER reject_registration BEFORE INSERT ON user FOR EACH ROW
+        BEGIN
+            IF NEW.name='模拟注册失败' THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
+            END IF;
+        END$$
         CREATE TRIGGER reject_profile BEFORE UPDATE ON user FOR EACH ROW
         BEGIN
             IF NEW.name='模拟资料失败' THEN
@@ -141,13 +160,25 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     payload = {
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
         "seven": db.keys["user7"], "eight": db.keys["user8"], "ten": db.keys["user10"],
-        "eleven": eleven, "firstMessages": first_messages,
+        "signup": signup, "reset": reset, "eleven": eleven, "firstMessages": first_messages,
         "messages": messages, "idle": check_idle, "twoNodes": two_nodes,
     }
     # 不把凭证放在命令行、测试报告或 Playwright 的错误详情里。
-    result = subprocess.run(["nice", "-n", "10", "node", "--input-type=module", "-e", BROWSER_CHECKS],
-                            input=json.dumps(payload).encode(), cwd=work, env=env,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180 if check_idle else 110)
+    sender, reader = socket.socketpair()
+    with sender, reader:
+        def forward(address, code):
+            if address == "sample@example.invalid":
+                sender.sendall(code.encode("ascii"))
+
+        inbox.forward = forward
+        payload["mailFd"] = reader.fileno()
+        try:
+            result = subprocess.run(["nice", "-n", "10", "node", "--input-type=module", "-e", BROWSER_CHECKS],
+                                    input=json.dumps(payload).encode(), cwd=work, env=env,
+                                    pass_fds=(reader.fileno(),), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    timeout=195 if check_idle else 125)
+        finally:
+            inbox.forward = None
     for step, label in enumerate(BROWSER_STEPS, start=1):
         check(label, f"STEP {step}".encode() in result.stdout.splitlines())
     if two_nodes:
@@ -222,11 +253,14 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     """, "lightchat", "lightchat_app") == [
         pair + text.encode().hex().upper()
         for pair, text in zip(["10\t7\t", "7\t10\t"], first_messages, strict=True)])
-    sensitive.extend(value for value in db.redis("GET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
+    registered = db.sql("SELECT uid FROM user WHERE email='sample@example.invalid' AND name='新朋友'", "lightchat")
+    check("浏览器注册只写入一位新用户", len(registered) == 1 and registered[0].isdigit())
+    uid = registered[0]
+    sensitive.extend(value for value in db.redis(f"GET utoken_{uid}\nGET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
     deadline = time.monotonic() + 8
-    while db.redis("EXISTS usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
+    while db.redis(f"EXISTS usession_{uid} uip_{uid} usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
         if time.monotonic() >= deadline:
             raise RuntimeError("浏览器结束后旧会话未清理")
         time.sleep(0.05)
-    check("浏览器退出后四个账号的会话已清理", True)
+    check("浏览器退出后五个账号的会话已清理", True)
     print(f"界面截图 {screenshots}", flush=True)

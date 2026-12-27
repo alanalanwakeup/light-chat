@@ -224,8 +224,16 @@ def verify_services(db, bin_dir, log, options):
         if action == "serve":
             serve_preview(db, gate, origin, preview, options["work"], processes, inbox.deliveries)
         elif action == "browser":
-            verify_browser(db, gate, origin, preview, options["work"], check, sensitive,
+            verify_browser(db, gate, origin, preview, options["work"], check, sensitive, inbox,
                            options["check_idle"], two_nodes)
+            check("浏览器获取四封隔离邮件，拒收无记录，重发沿用原码，重置后清除",
+                  [address for address, _ in inbox.deliveries] == [
+                      "sample@example.invalid", "reset@example.invalid",
+                      "sample@example.invalid", "sample@example.invalid"]
+                  and inbox.deliveries[0] == inbox.deliveries[2]
+                  and db.redis("EXISTS code_sample@example.invalid") == ["0"]
+                  and db.redis("GET code_reset@example.invalid") == [inbox.deliveries[1][1]]
+                  and db.redis("EXISTS code_bounce@example.invalid") == ["0"])
         elif action == "cluster":
             verify_cluster(db, connect, ticket, check, marker)
         elif action == "protocol":

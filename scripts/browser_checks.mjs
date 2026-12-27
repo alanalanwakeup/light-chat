@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import { preview } from 'vite'
@@ -902,6 +902,224 @@ async function verifyHandle(left, right, profiles, open) {
   step(70)
 }
 
+async function verifyEmailCode(left, right) {
+  const sent = '验证码已发送到邮箱，请注意查收'
+  const address = 'sample@example.invalid'
+  const email = page => page.getByLabel('邮箱', { exact: true })
+  const code = page => page.getByLabel('验证码', { exact: true })
+  const replies = []
+  left.on('response', response => {
+    if (new URL(response.url()).pathname === '/get_varifycode') replies.push(response)
+  })
+  await click(left, '注册')
+  await visible(left.getByRole('heading', { name: '注册' }))
+  await email(left).fill('bad')
+  await click(left, '获取')
+  await visible(left.getByText('邮箱地址不正确'))
+  assert.equal(replies.length, 0)
+  await email(left).fill(' ' + address + ' ')
+  const start = Date.now()
+  await click(left, '获取')
+  await visible(left.getByText(sent))
+  assert(await button(left, /^([1-9]|10)$/).isDisabled())
+  assert.equal(await code(left).inputValue(), '')
+  assert.deepEqual(await replies[0].json(), { error: 0, email: address })
+  await shot(left, 'email-code')
+  step(71)
+
+  await right.setViewportSize({ width: 390, height: 844 })
+  await click(right, '忘记密码')
+  await email(right).fill('bounce@example.invalid')
+  await click(right, '获取')
+  await visible(right.getByText('验证码获取失败，请稍后重试'))
+  await click(right, '返回登录')
+  await click(right, '忘记密码')
+  await email(right).fill('reset@example.invalid')
+  await email(right).press('Enter')
+  await visible(right.getByText(sent))
+  assert.equal(await code(right).inputValue(), '')
+  assert(await right.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await shot(right, 'mobile-email-code')
+  await click(right, '返回登录')
+  await right.setViewportSize({ width: 1280, height: 800 })
+  step(72)
+
+  await button(left, '获取').waitFor({ state: 'visible', timeout: 14000 })
+  assert(Date.now() - start >= 9900)
+  await click(left, '获取')
+  await visible(left.getByText(sent))
+  assert.equal(replies.length, 2)
+  assert.deepEqual(await replies[1].json(), { error: 0, email: address })
+  await code(left).fill('0000')
+  await email(left).fill('other@example.invalid')
+  assert.equal(await code(left).inputValue(), '')
+  await click(left, '返回登录')
+  assert.equal(await email(left).inputValue(), '')
+  assert.equal(await left.getByLabel('密码', { exact: true }).inputValue(), '')
+  step(73)
+}
+
+// 只从隔离收件箱的私有管道收码。每封邮件消费四个字节，重发也算一封。
+function readMailCode() {
+  const bytes = Buffer.alloc(4)
+  for (let offset = 0; offset < bytes.length;) {
+    const count = readSync(input.mailFd, bytes, offset, bytes.length - offset)
+    assert(count > 0)
+    offset += count
+  }
+  const code = bytes.toString('ascii')
+  assert(/^[0-9a-f]{4}$/.test(code))
+  return code
+}
+
+async function verifyRegistration(page, other) {
+  await Promise.all([page.reload(), other.reload()])
+  for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
+  assert.equal(sockets.size, 0)
+  const code = readMailCode()
+  assert(readMailCode() === code)
+  const replies = []
+  page.on('response', response => {
+    if (new URL(response.url()).pathname === '/user_register') replies.push(response)
+  })
+  const entry = label => page.getByLabel(label, { exact: true })
+  const email = 'sample@example.invalid'
+  await click(page, '注册')
+  await entry('邮箱').fill(email)
+  await click(page, '确认注册')
+  await visible(page.getByText('名字不能为空'))
+  await entry('名字').fill('　新朋友 ')
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert(await page.locator('.login').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await shot(page, 'mobile-register')
+  await entry('密码').fill(input.signup)
+  await click(page, '显示密码')
+  assert.equal(await entry('密码').getAttribute('type'), 'text')
+  assert.equal(await entry('确认密码').getAttribute('type'), 'password')
+  await click(page, '隐藏密码')
+  await entry('确认密码').fill(input.signup.slice(1))
+  await click(page, '确认注册')
+  await visible(page.getByText('两次输入的密码不一致'))
+  assert.equal(replies.length, 0)
+  await entry('确认密码').fill(input.signup)
+  step(74)
+
+  await entry('验证码').fill((code[0] === '0' ? '1' : '0') + code.slice(1))
+  await click(page, '确认注册')
+  await visible(page.getByText('验证码错误，请重新输入'))
+  assert.equal(await entry('验证码').inputValue(), '')
+  await entry('名字').fill('模拟注册失败')
+  await entry('验证码').fill(code)
+  await click(page, '确认注册')
+  await visible(page.getByText('注册失败，请稍后重试'))
+  assert.deepEqual(await replies[0].json(), { error: 1004 })
+  assert.deepEqual(await replies[1].json(), { error: 1012 })
+  step(75)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await entry('名字').fill('　新朋友 ')
+  const start = Date.now()
+  await entry('验证码').press('Enter')
+  await visible(page.getByRole('heading', { name: '注册成功' }))
+  await visible(page.getByText('5 秒后返回登录'))
+  assert.equal(replies.length, 3)
+  const result = await replies[2].json()
+  assert.deepEqual(Object.keys(result).sort(), ['email', 'error', 'icon', 'lightchat_id', 'name', 'uid'])
+  assert.equal(result.name, '新朋友')
+  assert.match(result.lightchat_id, /^[a-z0-9]{8,12}$/)
+  assert.match(result.icon, /^:\/res\/head_[1-5]\.jpg$/)
+  await shot(page, 'registered')
+  await visible(button(page, '登录'))
+  assert(Date.now() - start >= 4900)
+  assert.equal(await entry('邮箱').inputValue(), email)
+  assert.equal(await entry('密码').inputValue(), '')
+  step(76)
+
+  await entry('密码').fill(input.signup)
+  await click(page, '登录')
+  await visible(page.getByText('暂无会话', { exact: true }))
+  await click(page, '账号设置')
+  await click(page, '个人信息')
+  const info = page.getByRole('region', { name: '个人信息' })
+  await visible(info)
+  assert.deepEqual(await info.locator('.info-row bdi').allTextContents(), ['新朋友', result.lightchat_id, '未知'])
+  const image = info.locator('.avatar')
+  await image.evaluate(el => el.decode())
+  assert((await image.getAttribute('src')).includes(result.icon.slice(6, -4)))
+  await click(page, '账号设置')
+  await click(page, '退出登录')
+  await visible(button(page, '登录'))
+  step(77)
+  return result
+}
+
+async function verifyPasswordReset(page, { email, lightchat_id: handle }) {
+  const entry = label => page.getByLabel(label, { exact: true })
+  const replies = []
+  page.on('response', response => {
+    if (new URL(response.url()).pathname === '/reset_pwd') replies.push(response)
+  })
+  await click(page, '忘记密码')
+  assert(await entry('LightChat ID').evaluate(el => el === document.activeElement))
+  assert(await page.locator('.login').evaluate(el => el.offsetWidth === 354 && el.offsetHeight === 538))
+  await shot(page, 'reset')
+  await click(page, '确认')
+  await visible(page.getByText('LightChat ID 不能为空'))
+  await entry('LightChat ID').fill('unknown')
+  await entry('邮箱').fill(email)
+  await click(page, '获取')
+  await visible(page.getByText('验证码已发送到邮箱，请注意查收'))
+  assert.equal(await entry('验证码').inputValue(), '')
+  const code = readMailCode()
+  await page.setViewportSize({ width: 390, height: 844 })
+  assert(await page.locator('.login').evaluate(el => el.scrollWidth <= el.clientWidth))
+  await shot(page, 'mobile-reset')
+  await entry('新密码').fill(input.reset.slice(0, 5))
+  await click(page, '显示新密码')
+  assert.equal(await entry('新密码').getAttribute('type'), 'text')
+  await click(page, '隐藏新密码')
+  await click(page, '确认')
+  await visible(page.getByText('密码长度应为 6 至 15 位'))
+  assert.equal(replies.length, 0)
+  step(78)
+
+  await entry('新密码').fill(input.reset)
+  await entry('验证码').fill(code)
+  await click(page, '确认')
+  await visible(page.getByText('LightChat ID 与邮箱不匹配'))
+  assert.deepEqual(await replies[0].json(), { error: 1007 })
+  assert(await entry('验证码').inputValue() === code)
+  assert(await entry('新密码').inputValue() === input.reset)
+  await entry('LightChat ID').fill(' ' + handle + ' ')
+  await entry('新密码').press('Enter')
+  await visible(page.getByRole('heading', { name: '重置成功' }))
+  await visible(page.getByText('5 秒后返回登录'))
+  assert.equal(replies.length, 2)
+  assert.deepEqual(await replies[1].json(), { error: 0, email, lightchat_id: handle })
+  await click(page, '返回登录')
+  assert.equal(await entry('邮箱').inputValue(), email)
+  assert.equal(await entry('密码').inputValue(), '')
+  step(79)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await entry('密码').fill(input.signup)
+  await click(page, '登录')
+  await visible(page.getByRole('alert'))
+  assert.equal(await entry('密码').inputValue(), '')
+  await entry('密码').fill(input.reset)
+  await click(page, '登录')
+  await visible(page.getByText('暂无会话', { exact: true }))
+  await click(page, '账号设置')
+  await click(page, '个人信息')
+  const info = page.getByRole('region', { name: '个人信息' })
+  await visible(info)
+  assert.deepEqual(await info.locator('.info-row bdi').allTextContents(), ['新朋友', handle, '未知'])
+  await click(page, '账号设置')
+  await click(page, '退出登录')
+  await visible(button(page, '登录'))
+  step(80)
+}
+
 async function check(browser) {
   const options = { viewport: { width: 1280, height: 800 }, locale: 'zh-CN' }
   const [left, right] = await Promise.all([browser.newPage(options), browser.newPage(options)])
@@ -984,6 +1202,7 @@ async function check(browser) {
   await left.locator('.login-picture').evaluate(image => image.decode())
   await shot(left, 'login')
   step(1)
+  await verifyEmailCode(left, right)
   await Promise.all([login(left, 'seven', input.seven), login(right, 'eleven', input.eleven)])
   await verifyDelete(left, right, deletions)
   await login(right, 'eight', input.eight)
@@ -1237,8 +1456,10 @@ async function check(browser) {
   step(50)
   await verifyReadd(left, right, requests, approvals, accepted)
   await verifyOwnProfile(left, right, profiles)
+  const registered = await verifyRegistration(left, right)
+  await verifyPasswordReset(left, registered)
   assert.equal(errors, 0)
-  step(71)
+  step(81)
 }
 
 let browser
