@@ -234,6 +234,7 @@ def verify_services(db, bin_dir, log, options):
             verify_websocket(db, gate, origin, probe, ticket, check, sensitive, options["check_idle"])
         else:
             verify_auth(db, connect, ticket, check, gate, marker, sensitive)
+            verify_registration(db, gate, inbox, check, sensitive, connect)
     if action in ("auth", "browser", "serve"):
         sensitive.extend(address for address, _ in inbox.deliveries)
         diagnostics = b"".join(output)
@@ -251,6 +252,116 @@ def verify_services(db, bin_dir, log, options):
     suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket",
              "browser": "浏览器", "cluster": "双节点"}[action]
     log(f"{suite}集成检查通过 {passed} 项")
+
+
+def delivered_code(gate, inbox, check, address, purpose):
+    before = len(inbox.deliveries)
+    reply = gateway(gate, {"email": address}, "/get_varifycode")
+    check(f"为{purpose}投递隔离邮件", reply == {"error": 0, "email": address}
+          and len(inbox.deliveries) == before + 1 and inbox.deliveries[-1][0] == address)
+    return inbox.deliveries[-1][1]
+
+
+def verify_registration(db, gate, inbox, check, sensitive, connect):
+    from concurrent.futures import ThreadPoolExecutor
+
+    email = "signup@example.invalid"
+    key = "code_" + email
+    password = secrets.token_hex(6) + "!@."
+    sensitive.append(password)
+
+    def send(address=email):
+        return delivered_code(gate, inbox, check, address, "注册")
+
+    def post(**changes):
+        return gateway(gate, {**body, **changes}, "/user_register")
+
+    def wrong(code):
+        return ("1" if code[0] == "0" else "0") + code[1:]
+
+    body = {"name": "　晨光 ", "email": email, "passwd": password, "confirm": password,
+            "sex": 0, "icon": ":/res/head_2.jpg", "varifycode": send()}
+    code = body["varifycode"]
+    check("拒绝错误注册 JSON、身份字段、非法头像、名字和验证码格式",
+          gateway(gate, b"{", "/user_register") == {"error": 1001} and
+          all(post(**invalid) == {"error": 1001} for invalid in [
+              {"uid": 7}, {"email": "bad"}, {"icon": "file:///invalid"}, {"sex": 1},
+              {"name": "　"}, {"name": "值" * 22}, {"varifycode": 1234}, {"varifycode": "ABCD"}]))
+    check("口令不一致或超长时不消耗验证码",
+          post(confirm=password[:-1]) == post(passwd=password + "1", confirm=password + "1")
+          == {"error": 1006} and db.redis("GET " + key) == [code])
+    check("验证码与邮箱绑定，错误邮箱没有可用码", post(email="other@example.invalid") == {"error": 1003})
+    check("五次填错后原码失效", [post(varifycode=wrong(code)) for _ in range(5)]
+          == [{"error": 1004}] * 4 + [{"error": 1003}] and post() == {"error": 1003})
+    db.redis("DEL mail_wait:" + email)
+    body["varifycode"] = send()
+    db.redis(f"PEXPIRE {key} 1")
+    threading.Event().wait(0.05)
+    check("过期验证码不能注册", post() == {"error": 1003})
+    db.redis(f"LPUSH {key} invalid")
+    check("Redis 异常时拒绝注册", post() == {"error": 1012})
+    db.redis(f"DEL {key} mail_wait:{email}")
+    code = body["varifycode"] = send()
+    db.redis(f"EXPIRE {key} 120")
+    check("一次错误保留验证码", post(varifycode=wrong(code)) == {"error": 1004}
+          and db.redis(f"GET {key}") == [code])
+    db.sql("""
+        DELIMITER $$
+        CREATE TRIGGER registration_case BEFORE INSERT ON user FOR EACH ROW
+        BEGIN
+            IF NEW.name='模拟失败' THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
+            ELSEIF @first_collision IS NULL THEN
+                SET @first_collision=1;
+                SET NEW.lightchat_id='demoten';
+            END IF;
+        END$$
+        DELIMITER ;
+    """, "lightchat")
+    check("写入失败无新用户，验证码可立即重试且不续期",
+          post(name="模拟失败") == {"error": 1012}
+          and db.sql("SELECT COUNT(*) FROM user WHERE email='signup@example.invalid'", "lightchat") == ["0"]
+          and db.redis("GET " + key) == [code] and 0 < int(db.redis("TTL " + key)[0]) <= 120)
+    result = post()
+    db.sql("DROP TRIGGER registration_case", "lightchat")
+    uid, handle = result.get("uid"), result.get("lightchat_id")
+    check("随机 ID 首次碰撞后重试成功，响应无口令或验证码",
+          type(uid) is int and uid >= 1111 and re.fullmatch("[a-z0-9]{8,12}", handle) and
+          result == {"error": 0, "uid": uid, "email": email, "name": "晨光",
+                     "icon": body["icon"], "lightchat_id": handle})
+    check("新账号含头像、空介绍、未知性别和空修改日期，口令仅存哈希",
+          db.sql(f"""SELECT uid,name,lightchat_id,icon,sex,`desc`='',lightchat_id_updated_at IS NULL,
+                     LEFT(pwd,3)='$y$' FROM user WHERE email='{email}'""", "lightchat") ==
+          [f"{uid}\t晨光\t{handle}\t{body['icon']}\t0\t1\t1\t1"])
+    check("成功后清除验证码与错误计数，无法重复注册",
+          db.redis(f"EXISTS {key} code_errors:{email}") == ["0"] and post() == {"error": 1003})
+    db.redis("DEL mail_wait:" + email)
+    check("新码不能重复注册同一邮箱", post(varifycode=send(), name="重复") == {"error": 1005})
+    check("新账号拒绝错误口令和带零字节的输入", all(
+        gateway(gate, {"email": email, "passwd": value}) == {"error": 1009}
+        for value in [password[:-1], password + "\0"]))
+    ticket = gateway(gate, {"email": email, "passwd": password})
+    check("注册后可以登录", ticket.get("uid") == uid and ticket.get("lightchat_id") == handle
+          and bool(ticket.get("token")) and ticket["error"] == 0)
+    sensitive.append(ticket["token"])
+    client = connect()
+    account = request(client, 1005, {"uid": uid, "token": ticket["token"]})
+    check("新号的登录资料完整，没有好友、申请和历史",
+          account.get("error") == 0 and account.get("name") == "晨光" and account.get("uid") == uid
+          and account.get("icon") == body["icon"] and account.get("sex") == 0
+          and "pwd" not in account and not account.get("friend_list") and not account.get("apply_list")
+          and request(client, 1025, {"uid": uid, "thread_id": 0}).get("load_more") is False)
+    client.close()
+
+    other = "another@example.invalid"
+    other_code = send(other)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        results = list(workers.map(lambda _: post(email=other, varifycode=other_code), range(2)))
+    check("同名可注册，同一码同时提交只建一个账号，两次加盐结果不同",
+          sum(row["error"] == 0 for row in results) == 1
+          and all(row["error"] in (0, 1003, 1012) for row in results)
+          and db.sql("SELECT COUNT(*),COUNT(DISTINCT pwd) FROM user WHERE name='晨光'", "lightchat")
+          == ["2\t2"] and db.redis("EXISTS code_" + other) == ["0"])
 
 
 def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
