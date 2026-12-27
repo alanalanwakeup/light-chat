@@ -34,6 +34,14 @@ add_library(lightchat_redis STATIC common/DistLock.cpp)
 target_include_directories(lightchat_redis SYSTEM PUBLIC "${REDIS_INCLUDE}")
 target_link_libraries(lightchat_redis PUBLIC lightchat_config "${hiredis_LIBRARY}")
 
+find_package(PNG REQUIRED)
+add_library(lightchat_avatar STATIC FileServer/Avatar.cpp)
+target_include_directories(lightchat_avatar PUBLIC FileServer)
+target_include_directories(lightchat_avatar SYSTEM PUBLIC "${JSON_INCLUDE}")
+target_link_libraries(lightchat_avatar PUBLIC lightchat_config PNG::PNG "${jsoncpp_LIBRARY}")
+add_executable(FileServer FileServer/FileServer.cpp)
+target_link_libraries(FileServer PRIVATE lightchat_avatar lightchat_redis Threads::Threads)
+
 add_executable(GateServer GateServer/GateServer.cpp GateServer/AsioIOServicePool.cpp
     GateServer/CServer.cpp GateServer/HttpConnection.cpp GateServer/LogicSystem.cpp
     GateServer/WebSocketBridge.cpp GateServer/VerifyGrpcClient.cpp

@@ -56,6 +56,10 @@ if(LIGHTCHAT_SERVERS)
     target_link_libraries(registration_test PRIVATE lightchat_registration GTest::gtest_main)
     gtest_discover_tests(registration_test)
 
+    add_executable(avatar_test unit/AvatarTest.cpp)
+    target_link_libraries(avatar_test PRIVATE lightchat_avatar GTest::gtest_main)
+    gtest_discover_tests(avatar_test)
+
     add_executable(access_test unit/AccessTest.cpp)
     target_link_libraries(access_test PRIVATE lightchat_access GTest::gtest_main)
     gtest_discover_tests(access_test)

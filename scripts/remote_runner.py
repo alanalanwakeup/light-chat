@@ -169,12 +169,13 @@ def check_web(root, out, hashes, log, options=None):
 def build_and_test(root, out, options, log, hashes):
     prefix = root / "deps/gtest-1.14.0/usr"
     server = root / "deps/server/usr"
-    if server.resolve() != server:
+    png = root / "deps/png/usr"
+    if server.resolve() != server or png.resolve() != png:
         raise ValueError("服务依赖目录不能是链接")
     os.environ["LD_LIBRARY_PATH"] = str(server / "lib/x86_64-linux-gnu")
     configure = ["cmake", "-S", str(root / "src"), "-B", str(out),
                  "-DBUILD_TESTING=ON", "-DCMAKE_BUILD_TYPE=" + options["config"],
-                 "-DLIGHTCHAT_SERVERS=ON", f"-DCMAKE_PREFIX_PATH={prefix};{server}"]
+                 "-DLIGHTCHAT_SERVERS=ON", f"-DCMAKE_PREFIX_PATH={prefix};{server};{png}"]
     if stage("CMake 配置", configure, log):
         return CONFIGURE_FAILED
     if stage("编译", ["cmake", "--build", str(out), "--parallel", "2"], log):

@@ -46,7 +46,7 @@ QT_ASSETS = {
     "web/src/qt/voice_chat_normal.png": "4e6fdf1d424769f2e1965198988355146daf18bbc8179d8cb44bb04f5951d66d",
 }
 CODE_DIRS = {
-    "server/GateServer", "server/VerifyServer", "server/StatusServer", "server/ChatServer", "server/common",
+    "server/GateServer", "server/FileServer", "server/VerifyServer", "server/StatusServer", "server/ChatServer", "server/common",
     "tests", "tests/unit",
 }
 
