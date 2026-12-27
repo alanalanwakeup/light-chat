@@ -279,6 +279,7 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
     verify_search(db, client, outsider, check)
     verify_applications(db, client, outsider, connect, eight, check, sensitive)
     verify_remarks(db, client, outsider, check, sensitive)
+    verify_profile(db, client, outsider, check, sensitive)
     check("拒绝非成员历史", request(outsider, 1029, history) == {"error": 1011})
     check("拒绝非成员已读", request(outsider, 1039, {
         "uid": 10, "thread_id": 9, "last_read_message_id": 41}) == {"error": 1011})
@@ -629,6 +630,100 @@ def verify_search(db, client, outsider, check):
     check("对方关系失效后查询不再标为好友", find("demoeight") == {**eight, "relation_active": False})
     db.sql("UPDATE friend SET status=1 WHERE self_id=8 AND friend_id=7", "lightchat")
     check("查找不写入用户缓存", db.redis("EXISTS ubaseinfo_11 lightchatidinfo_00000008") == ["0"])
+
+
+def verify_profile(db, seven, ten, check, sensitive):
+    def save(**fields):
+        return request(seven, 1037, {"uid": 7, **fields})
+
+    def cached(name, sex, handle="demoseven", dates=None):
+        for key in ("ubaseinfo_7", "lightchatidinfo_" + handle):
+            raw = "".join(db.redis("GET " + key))
+            if not raw or any(value in raw for value in sensitive):
+                return False
+            profile = json.loads(raw)
+            if (profile["uid"], profile["name"], profile["sex"], profile["lightchat_id"]) != (7, name, sex, handle):
+                return False
+            if dates and any(profile.get(key) != value for key, value in dates.items()):
+                return False
+        return True
+
+    def saved(reply, name, sex):
+        return reply == {
+            "uid": 7, "error": 0, "name": name, "sex": sex, "icon": "", "desc": "",
+            "lightchat_id": "demoseven", "lightchat_id_updated_at": "2000-01-01",
+            "lightchat_id_next_update_date": "2000-12-31",
+        } and cached(name, sex) and db.sql("""
+            SELECT name,sex,lightchat_id,lightchat_id_updated_at FROM user WHERE uid=7;
+            SELECT name FROM user WHERE uid=8;
+            SELECT remark FROM friend WHERE self_id=8 AND friend_id=7;
+        """, "lightchat") == [f"{name}\t{sex}\tdemoseven\t2000-01-01", "八号", "乙"]
+
+    check("不能修改其他人的资料", save(uid=8, name="其他") == {"error": 1011})
+    limit = "好" * 21 + "a"
+    check("拒绝空更新、空白、超长、非法性别及未开放字段", all(save(**fields) == {"error": 1001}
+          for fields in [{}, {"name": " 　"}, {"name": limit + "a"}, {"sex": 3}, {"sex": "1"},
+                         {"sex": -1, "name": "无效"}, {"name": "测试", "icon": "x"}])
+          and cached("七号", 0))
+    db.sql("UPDATE user SET lightchat_id_updated_at='2000-01-01' WHERE uid=7", "lightchat")
+    check("资料更新接受 64 字节且保留 ID 与日期", saved(save(name="　" + limit + " "), limit, 0))
+    check("性别单独修改不改变名字", saved(save(sex=1), limit, 1))
+    check("名字单独修改不改变性别", saved(save(name="晨光 🌙"), "晨光 🌙", 1))
+    check("修改性别为未知并重复提交成功", saved(save(sex=0), "晨光 🌙", 0)
+          and saved(save(sex=0), "晨光 🌙", 0))
+    db.sql("""CREATE TRIGGER reject_profile BEFORE UPDATE ON user FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("资料写入失败保留数据库与两份缓存", save(name="失败", sex=1) == {"error": 1014}
+          and cached("晨光 🌙", 0) and db.sql("SELECT name,sex FROM user WHERE uid=7", "lightchat")
+          == ["晨光 🌙\t0"])
+    check("只提交原 ID 不触发写入", saved(save(lightchat_id="demoseven"), "晨光 🌙", 0))
+    check("ID 写入失败保留旧缓存且不生成新缓存",
+          save(lightchat_id="newid007", name="失败") == {"error": 1014} and cached("晨光 🌙", 0)
+          and db.redis("EXISTS lightchatidinfo_newid007") == ["0"])
+    db.sql("DROP TRIGGER reject_profile", "lightchat")
+    check("名字和性别同时更新不改其他账号或好友备注", saved(save(name="新名字", sex=2), "新名字", 2))
+    peer = request(ten, 1045, {"uid": 10, "friend_id": 7})
+    check("好友再次核对时只看到新公开资料", peer.get("name") == "新名字" and peer.get("sex") == 2
+          and "email" not in peer and "pwd" not in peer)
+    check("拒绝不规范 ID，不能自行指定更新日期或修改其他账号的 ID",
+          all(save(lightchat_id=value) == {"error": 1001}
+              for value in (None, 12345678, "1234567", "1234567890123", "Abcd1234", "abc_1234", " abc12345"))
+          and save(lightchat_id="newid007", lightchat_id_updated_at="2000-01-01") == {"error": 1001}
+          and save(uid=8, lightchat_id="newid007") == {"error": 1011})
+    db.sql("UPDATE user SET lightchat_id_updated_at=CURDATE()-INTERVAL 364 DAY WHERE uid=7", "lightchat")
+    updated, tomorrow, today, following = db.sql("""
+        SELECT lightchat_id_updated_at, CURDATE()+INTERVAL 1 DAY, CURDATE(), CURDATE()+INTERVAL 365 DAY
+        FROM user WHERE uid=7;
+    """, "lightchat")[0].split("\t")
+    dates = {"lightchat_id_updated_at": updated, "lightchat_id_next_update_date": tomorrow}
+    original = save(lightchat_id="demoseven")
+    check("限期内重复保存原 ID 成功且日期不变", original == {
+        "uid": 7, "error": 0, "name": "新名字", "sex": 2, "icon": "", "desc": "",
+        "lightchat_id": "demoseven", **dates})
+    check("已占用的 ID 优先报告冲突", save(lightchat_id="demoeight", name="不要保存") == {"error": 1016})
+    check("第 364 天返回原日期及明天，其他字段、缓存不变",
+          save(lightchat_id="newid007", sex=1) == {"error": 1015, **dates}
+          and cached("新名字", 2, dates=dates) and db.sql("""
+              SELECT name,sex,lightchat_id,lightchat_id_updated_at FROM user WHERE uid=7;
+          """, "lightchat") == [f"新名字\t2\tdemoseven\t{updated}"])
+    db.sql("UPDATE user SET lightchat_id_updated_at=CURDATE()-INTERVAL 365 DAY WHERE uid=7", "lightchat")
+    dates = {"lightchat_id_updated_at": today, "lightchat_id_next_update_date": following}
+    changed = save(lightchat_id="newid007", name="改后", sex=1)
+    check("第 365 天同时修改三项并刷新两份缓存、删除旧 ID 缓存", changed == {
+        **original, "name": "改后", "sex": 1, "lightchat_id": "newid007", **dates}
+          and cached("改后", 1, "newid007", dates)
+          and db.redis("EXISTS lightchatidinfo_demoseven") == ["0"])
+    check("当日不能再次改 ID，同值仍可改性别", save(lightchat_id="demoseven") == {"error": 1015, **dates}
+          and save(lightchat_id="newid007", sex=2) == {**changed, "sex": 2})
+    check("好友查旧 ID 未命中，新 ID 命中原账号，刷新资料同步更新",
+          request(ten, 1007, {"uid": "demoseven"}) == {"error": 1011}
+          and request(ten, 1007, {"uid": "newid007"}) == {
+              "uid": 7, "name": "改后", "sex": 2, "lightchat_id": "newid007", "relation_active": True, "error": 0}
+          and request(ten, 1045, {"uid": 10, "friend_id": 7}).get("lightchat_id") == "newid007")
+    db.sql("UPDATE user SET icon=REPEAT('a',32000) WHERE uid=7", "lightchat")
+    short = save(name="仅名字")
+    check("超大旧头像不妨碍本人资料应答", short.get("error") == 0 and short.get("name") == "仅名字"
+          and "icon" not in short and cached("仅名字", 2, "newid007", dates))
 
 
 def verify_remarks(db, client, outsider, check, sensitive):

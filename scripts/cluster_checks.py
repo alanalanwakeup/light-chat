@@ -232,6 +232,23 @@ def verify_cluster(db, connect, ticket, check, marker):
                   and [(m["sender"], m["msg_content"]) for m in notice["chat_datas"]] == [(8, "We are friends now!")])
         clients.pop(10).close()
         wait_for("补取后释放路由", f"EXISTS uip_10 usession_10\n{counts}", ["0", "1", "1"])
+    # 两个节点先各发一次修改，再读回两份应答，不依赖提交顺序。
+    handles = {7: "demoseven", 8: "demoeight"}
+    for uid in handles:
+        clients[uid].sendall(frame(1037, {"uid": uid, "lightchat_id": "shared007"}))
+    changes = {uid: response(clients[uid], 1038) for uid in handles}
+    owner, other = (7, 8) if changes[7].get("error") == 0 else (8, 7)
+    check("两节点争用同一 ID 时一方成功，另一方返回占用",
+          changes[owner].get("error") == 0 and changes[owner].get("uid") == owner
+          and changes[owner].get("lightchat_id") == "shared007" and changes[other] == {"error": 1016})
+    check("争用后仅成功方变更 ID 和日期，旧缓存仅移除成功方的", db.sql("""
+        SELECT uid,lightchat_id,lightchat_id_updated_at=CURDATE() FROM user WHERE lightchat_id='shared007';
+        SELECT uid,lightchat_id,lightchat_id_updated_at IS NULL FROM user WHERE uid IN (7,8)
+            AND lightchat_id<>'shared007';
+    """, "lightchat") == [f"{owner}\tshared007\t1", f"{other}\t{handles[other]}\t1"]
+          and db.redis(f"EXISTS lightchatidinfo_{handles[owner]}\n"
+                       f"EXISTS lightchatidinfo_shared007 lightchatidinfo_{handles[other]}") == ["0", "2"])
+    check("另一节点按新 ID 能找到原好友", request(clients[other], 1007, {"uid": "shared007"}).get("uid") == owner)
     for client in clients.values():
         client.close()
     wait_for("两端退出后会话、路由和计数清零",
