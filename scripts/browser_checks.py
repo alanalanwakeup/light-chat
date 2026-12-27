@@ -45,7 +45,21 @@ BROWSER_STEPS = [
     "两次 1011 仅含公开字段和对应验证消息",
     "展开两组时合并十一人，七号已添加，八号单向待处理，角标为十",
     "重复在线申请更新窄屏详情，关闭提示不清除角标",
-    "刷新登录后续页仍为最新消息，退出和换号清空申请",
+    "桌面验证窗口按公开名字预填，取消及 Esc 不改变待处理数",
+    "窄屏验证失败保留输入和待处理数，重试后进入联系人资料",
+    "通过后双处角标同步减少，已有联系人不重复，1014 只返回本方备注",
+    "通过后自动在列表显示确认消息和一条未读，后台历史与 1014 一致",
+    "申请人在线收到 1015，搜索词不变，列表显示本方备注和一条未读",
+    "反向申请同步为已添加，待处理角标消失，未收到对方备注",
+    "通过人刷新后保留备注和一条未读，续页恢复已添加状态",
+    "申请人重新登录只看到自己的备注，确认消息未读",
+    "双方从联系人打开同一私聊，初始消息顺序和方向正确，读后角标消失",
+    "退出和换号清空申请",
+    "删除方搜索后已发申请，保留方仍能读原私聊但不能发送",
+    "失效资料页手动打开重新添加，公开名字和旧备注分开，取消不提交",
+    "窄屏写库失败保留输入，重试后仍为单向关系和旧备注",
+    "在线通过后双方恢复各自备注、原私聊编号和已读位置",
+    "两端各一条未读，旧历史和新消息只显示一次，保留原草稿并能继续收发",
     "浏览器无页面异常",
 ]
 
@@ -60,7 +74,8 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
                PLAYWRIGHT_BROWSERS_PATH=str(review / "browsers"))
     env.pop("LD_LIBRARY_PATH", None)
     marker = secrets.token_hex(12)
-    sensitive.append(marker)
+    eleven = secrets.token_hex(24)
+    sensitive.extend([marker, eleven, "再联系", "旧消息甲", "旧消息乙", "保留草稿", "收到回复"])
     messages = [marker + suffix for suffix in ("合成文本🌙", "回复\n第二行", "再次发送")]
     messages.extend(f"{marker}分页文本{index}" for index in range(10))
     messages.extend([marker + "离线文本", marker + "重连回复"])
@@ -71,9 +86,17 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
                         for uid in range(20, 29))
     db.sql(f"""
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`)
-        VALUES (11,'十一号','00000008','eleven@example.invalid','','','');
+        VALUES (11,'十一号','00000008','eleven@example.invalid','{eleven}','','');
+        -- 模拟七号单方删除十一号。双方已读至第二条，旧私聊只对十一号可见。
+        INSERT INTO friend (self_id,friend_id,remark,status,deleted_at)
+        VALUES (7,11,'旧备注',0,NOW()),(11,7,'老同学',1,NULL);
+        INSERT INTO chat_thread (thread_id) VALUES (12);
+        INSERT INTO private_chat (thread_id,user1_id,user2_id) VALUES (12,7,11);
+        INSERT INTO chat_message (message_id,thread_id,sender_id,recv_id,content,status)
+        VALUES (1,12,7,11,'旧消息甲',2),(2,12,11,7,'旧消息乙',2);
+        INSERT INTO chat_thread_read_state (user_id,thread_id,last_read_message_id) VALUES (7,12,2),(11,12,2);
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES {fixtures};
-        INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark) VALUES (7,10,'你好','旧备注');
+        INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark) VALUES (7,10,'你好','旧备注'),(10,8,'反向申请','反向备注');
         INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark)
         SELECT uid,10,'请求添加你为好友','旧备注' FROM user WHERE uid BETWEEN 20 AND 28 ORDER BY uid;
         INSERT INTO friend (self_id,friend_id) VALUES (10,8);
@@ -86,12 +109,18 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
             END IF;
         END$$
+        CREATE TRIGGER reject_approval BEFORE UPDATE ON friend FOR EACH ROW
+        BEGIN
+            IF NEW.remark='模拟验证失败' THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
+            END IF;
+        END$$
         DELIMITER ;
     """, "lightchat")
     payload = {
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
         "seven": db.keys["user7"], "eight": db.keys["user8"], "ten": db.keys["user10"],
-        "firstMessages": first_messages,
+        "eleven": eleven, "firstMessages": first_messages,
         "messages": messages, "idle": check_idle, "twoNodes": two_nodes,
     }
     # 不把凭证放在命令行、测试报告或 Playwright 的错误详情里。
@@ -124,15 +153,41 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
         SELECT self_id,friend_id,remark FROM friend
         WHERE (self_id,friend_id) IN ((7,8),(8,7)) ORDER BY self_id
     """, "lightchat", "lightchat_app") == ["7\t8\t同桌 🌙", "8\t7\t乙"])
-    check("重发只更新原申请，只新增两条记录且不自动加好友", db.sql("""
+    check("重发只更新原申请，只有通过的申请建立好友关系", db.sql("""
         SELECT COUNT(*) FROM friend_apply;
         SELECT from_uid,to_uid,descs,request_remark,status FROM friend_apply
-        WHERE (from_uid,to_uid) IN ((7,11),(8,10)) ORDER BY from_uid;
-        SELECT COUNT(*) FROM friend WHERE (self_id,friend_id) IN ((7,11),(11,7),(8,10));
-    """, "lightchat", "lightchat_app") == ["12", "7\t11\t你好 🌙\t同桌\t0", "8\t10\t第二次申请\t私人备注\t0", "0"])
-    check("新增且仅新增七号和十号的一条私聊", db.sql("""
+        WHERE (from_uid,to_uid) IN ((7,11),(8,10),(11,7)) ORDER BY from_uid;
+    """, "lightchat", "lightchat_app") == [
+        "14", "7\t11\t你好 🌙\t同桌\t0", "8\t10\t第二次申请\t私人备注\t1", "11\t7\t再联系\t搭档\t1"])
+    check("重新添加恢复双向状态并清除删除时间，使用双方新备注", db.sql("""
+        SELECT self_id,friend_id,remark,status,deleted_at IS NULL FROM friend
+        WHERE (self_id,friend_id) IN ((7,11),(11,7)) ORDER BY self_id;
+    """, "lightchat", "lightchat_app") == ["7\t11\t同事\t1\t1", "11\t7\t搭档\t1\t1"])
+    check("重新申请沿用私聊和旧历史，追加两条初始消息及双方回复", db.sql("""
+        SELECT sender_id,recv_id,content FROM chat_message WHERE thread_id=12 ORDER BY message_id;
+        SELECT user_id FROM chat_thread_read_state rs WHERE thread_id=12 AND NOT EXISTS (
+            SELECT 1 FROM chat_message m WHERE m.thread_id=12 AND m.recv_id=rs.user_id
+            AND m.message_id>rs.last_read_message_id
+        ) ORDER BY user_id;
+    """, "lightchat", "lightchat_app") == [
+        "7\t11\t旧消息甲", "11\t7\t旧消息乙", "11\t7\t再联系", "7\t11\tWe are friends now!",
+        "11\t7\t保留草稿", "7\t11\t收到回复", "7", "11"])
+    check("双方各自的备注与关系状态一致", db.sql("""
+        SELECT self_id,friend_id,remark,status FROM friend
+        WHERE (self_id,friend_id) IN ((8,10),(10,8)) ORDER BY self_id
+    """, "lightchat", "lightchat_app") == ["8\t10\t私人备注\t1", "10\t8\t球友\t1"])
+    check("首次发消息和通过申请各新增一条私聊", db.sql("""
         SELECT user1_id, user2_id FROM private_chat ORDER BY thread_id
-    """, "lightchat", "lightchat_app") == ["7\t8", "7\t10"])
+    """, "lightchat", "lightchat_app") == ["7\t8", "7\t11", "7\t10", "8\t10"])
+    check("初始消息各入库一次，双方已读至确认消息", db.sql("""
+        SELECT sender_id,recv_id,content,unique_id IS NULL FROM chat_message JOIN private_chat USING(thread_id)
+        WHERE user1_id=8 AND user2_id=10 ORDER BY message_id;
+        SELECT user_id,last_read_message_id=(
+            SELECT MAX(message_id) FROM chat_message m WHERE m.thread_id=p.thread_id
+        ) FROM chat_thread_read_state JOIN private_chat p USING(thread_id)
+        WHERE user1_id=8 AND user2_id=10 ORDER BY user_id;
+    """, "lightchat", "lightchat_app") == [
+        "8\t10\t第二次申请\t1", "10\t8\tWe are friends now!\t1", "8\t1", "10\t1"])
     check("新会话的首条消息与回复各入库一次", db.sql("""
         SELECT m.sender_id, m.recv_id, HEX(m.content)
         FROM chat_message m JOIN private_chat p ON p.thread_id=m.thread_id
@@ -140,11 +195,11 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     """, "lightchat", "lightchat_app") == [
         pair + text.encode().hex().upper()
         for pair, text in zip(["10\t7\t", "7\t10\t"], first_messages, strict=True)])
-    sensitive.extend(value for value in db.redis("GET utoken_7\nGET utoken_8\nGET utoken_10") if value)
+    sensitive.extend(value for value in db.redis("GET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
     deadline = time.monotonic() + 8
-    while db.redis("EXISTS usession_7 usession_8 usession_10 uip_7 uip_8 uip_10") != ["0"]:
+    while db.redis("EXISTS usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
         if time.monotonic() >= deadline:
             raise RuntimeError("浏览器结束后旧会话未清理")
         time.sleep(0.05)
-    check("浏览器退出后三个账号的会话已清理", True)
+    check("浏览器退出后四个账号的会话已清理", True)
     print(f"界面截图 {screenshots}", flush=True)
