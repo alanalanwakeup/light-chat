@@ -192,9 +192,11 @@ async function verifyReconnect(left, right, pages, cursors, pushes) {
   await click(right, /乙/)
   const draft = right.getByLabel('消息草稿')
   await draft.fill(reply)
-  await right.context().setOffline(true)
+  // 等待打开会话时的关系查询结束。先让浏览器收到断开事件，再阻止下一次连接。
+  await visible(right.locator('button[aria-label="发送消息"]:enabled'))
   receiver.destroy()
   await visible(right.getByText('正在重连，草稿已保留'))
+  await right.context().setOffline(true)
   assert(await button(right, '发送消息').isDisabled())
   await send(left, offline)
   const sent = left.getByRole('log').getByText('已发送', { exact: true })
@@ -1167,9 +1169,9 @@ async function check(browser) {
   await signedOut(left, '七号', newRemark)
   step(26)
 
-  await right.context().setOffline(true)
   for (const socket of sockets.keys()) socket.destroy()
   await visible(right.getByText('正在重连…', { exact: true }))
+  await right.context().setOffline(true)
   await click(right, '账号设置')
   await click(right, '退出登录')
   await right.context().setOffline(false)
