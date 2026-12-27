@@ -47,6 +47,7 @@ private:
 	void LoadChatMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void MarkThreadRead(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void UpdateFriendRemark(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void DeleteFriend(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void GetFriendRelation(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	std::thread _worker_thread;
 	std::queue<shared_ptr<LogicNode>> _msg_que;

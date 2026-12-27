@@ -116,6 +116,8 @@ void LogicSystem::RegisterCallBacks() {
 		placeholders::_1, placeholders::_2, placeholders::_3);
 	_fun_callbacks[ID_UPDATE_FRIEND_REMARK_REQ] = std::bind(&LogicSystem::UpdateFriendRemark, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
+	_fun_callbacks[ID_DELETE_FRIEND_REQ] = std::bind(&LogicSystem::DeleteFriend, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
 	_fun_callbacks[ID_GET_FRIEND_RELATION_REQ] = std::bind(&LogicSystem::GetFriendRelation, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 }
@@ -553,6 +555,15 @@ void LogicSystem::UpdateFriendRemark(std::shared_ptr<CSession> session, int uid,
 	response["error"] = error;
 	if (error == Success) response["remark"] = remark;
 	session->Send(response.toStyledString(), ID_UPDATE_FRIEND_REMARK_RSP);
+}
+
+void LogicSystem::DeleteFriend(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	const auto friend_id = root["friend_id"].asInt();
+	Json::Value response;
+	response["uid"] = uid;
+	response["friend_id"] = friend_id;
+	response["error"] = MysqlMgr::GetInstance()->DeleteFriend(uid, friend_id);
+	session->Send(response.toStyledString(), ID_DELETE_FRIEND_RSP);
 }
 
 void LogicSystem::GetFriendRelation(std::shared_ptr<CSession> session,

@@ -72,6 +72,10 @@ bool MysqlMgr::MarkThreadRead(int user_id, int thread_id, int last_read_message_
     return _dao.MarkThreadRead(user_id, thread_id, last_read_message_id);
 }
 
+ErrorCodes MysqlMgr::DeleteFriend(int self_id, int friend_id) {
+	return _dao.DeleteFriend(self_id, friend_id);
+}
+
 ErrorCodes MysqlMgr::UpdateFriendRemark(int self_id, int friend_id, const std::string& remark) {
 	return _dao.UpdateFriendRemark(self_id, friend_id, remark);
 }

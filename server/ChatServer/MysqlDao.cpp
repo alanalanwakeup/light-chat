@@ -690,6 +690,23 @@ bool MysqlDao::AddChatMsg(std::vector<ChatMessage>& chat_datas) {
 	}
 }
 
+ErrorCodes MysqlDao::DeleteFriend(int self_id, int friend_id) {
+	auto con = pool_->getConnection();
+	if (!con) return ProfileUpdateFailed;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		std::unique_ptr<sql::PreparedStatement> update(con->prepareStatement(
+			"UPDATE friend SET status = 0, deleted_at = NOW(), updated_at = NOW() "
+			"WHERE self_id = ? AND friend_id = ? AND status = 1"));
+		update->setInt(1, self_id);
+		update->setInt(2, friend_id);
+		return update->executeUpdate() == 1 ? Success : FriendRelationInvalid;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return ProfileUpdateFailed;
+	}
+}
+
 ErrorCodes MysqlDao::UpdateFriendRemark(int self_id, int friend_id, const std::string& remark) {
 	auto con = pool_->getConnection();
 	if (!con) return ProfileUpdateFailed;
@@ -756,12 +773,13 @@ int MysqlDao::PrivatePeer(int thread_id, int uid) {
 	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
 	try {
 		std::unique_ptr<sql::PreparedStatement> query(con->prepareStatement(
-			"SELECT IF(user1_id = ?, user2_id, user1_id) AS peer FROM private_chat "
-			"WHERE thread_id = ? AND (user1_id = ? OR user2_id = ?)"));
+			// 历史和已读沿用会话列表的可见范围，对方单方删除不影响本方查看。
+			"SELECT f.friend_id AS peer FROM private_chat pc JOIN friend f "
+			"ON f.self_id = ? AND f.status = 1 "
+			"AND f.friend_id = IF(pc.user1_id = f.self_id, pc.user2_id, pc.user1_id) "
+			"WHERE pc.thread_id = ? AND f.self_id IN (pc.user1_id, pc.user2_id)"));
 		query->setInt(1, uid);
 		query->setInt(2, thread_id);
-		query->setInt(3, uid);
-		query->setInt(4, uid);
 		std::unique_ptr<sql::ResultSet> row(query->executeQuery());
 		return row->next() ? row->getInt("peer") : 0;
 	} catch (const sql::SQLException& e) {

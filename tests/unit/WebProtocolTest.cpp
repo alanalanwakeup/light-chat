@@ -37,7 +37,7 @@ TEST(WebProtocol, RejectsInvalidOrWrongDirectionIdsBeforeConversion) {
 }
 
 TEST(WebProtocol, AcceptsRegisteredRequestsAndTheirReplies) {
-    for (int id : {1005, 1007, 1009, 1013, 1017, 1023, 1025, 1027, 1029, 1039, 1041, 1045, 1047}) {
+    for (int id : {1005, 1007, 1009, 1013, 1017, 1023, 1025, 1027, 1029, 1039, 1041, 1043, 1045, 1047}) {
         EXPECT_TRUE(ToTcp("{\"id\":" + std::to_string(id) + ",\"body\":{}}"));
         EXPECT_TRUE(ToWeb(id + 1, "{}"));
     }

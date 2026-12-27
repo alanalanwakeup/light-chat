@@ -108,10 +108,21 @@ TEST(Login, BindsOnlyOnce) {
 }
 
 TEST(Access, RequiresLoginForEveryAction) {
-    for (auto id : {1023, 1025, 1027, 1029, 1039, 1041, 1045}) {
+    for (auto id : {1023, 1025, 1027, 1029, 1039, 1041, 1043, 1045}) {
         EXPECT_EQ(UidInvalid, Check(0, id, R"({"uid":7,"thread_id":9})"));
     }
     EXPECT_EQ(FriendRelationInvalid, Check(0, 1017, R"({"fromuid":7,"thread_id":9})"));
+}
+
+TEST(Access, DeleteFriendRequiresOwnUidAndDistinctContact) {
+    EXPECT_EQ(Success, Check(7, 1043, R"({"uid":7,"friend_id":11})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1043, R"({"uid":8,"friend_id":11})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1043, R"({"friend_id":11})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1043, R"({"uid":7,"friend_id":7})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1043, R"({"uid":7,"friend_id":0})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1043, R"({"uid":7,"friend_id":"11"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1043, R"({"uid":7})"));
+    EXPECT_EQ(Error_Json, Check(7, 1043, R"({"uid":7,"friend_id":11,"status":1})"));
 }
 
 TEST(Access, UsesBoundIdentity) {
