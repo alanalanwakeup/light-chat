@@ -2,7 +2,7 @@
 
 前端单独使用 `python -B scripts/remote.py web`。在真实后端上做[双账号浏览器验收](WEB.md)时，使用 `python -B scripts/remote.py browser --config Release --tunnel`。
 
-[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。三服务集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。
+[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。单节点集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。[双节点验收](#双节点集成检查)使用 `cluster` 和 `browser --two-nodes`。
 
 ## 从本机运行
 
@@ -22,6 +22,10 @@ python -B scripts/remote.py protocol
 # 验证 WebSocket 升级、帧转换和双连接隔离
 python -B scripts/remote.py websocket
 
+# 验证双节点分配、转发、重连和重复登录，再用两个浏览器核对跨节点收发
+python -B scripts/remote.py cluster --config Release
+python -B scripts/remote.py browser --config Release --two-nodes
+
 # 只构建，或只运行匹配的用例
 python -B scripts/remote.py build
 python -B scripts/remote.py test -R '^TcpFrame[.]MessageIdsMatchClient$'
@@ -33,7 +37,7 @@ python -B scripts/remote.py test --config Release --fresh
 python -B scripts/remote.py logs --tail 30
 ```
 
-`build`、`test`、`auth`、`protocol`、`websocket` 和 `browser` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。六条命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
+`build`、`test`、`auth`、`protocol`、`websocket`、`cluster` 和 `browser` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。这些命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
 
 ### 单节点集成检查
 
@@ -48,6 +52,29 @@ python -B scripts/remote.py logs --tail 30
 - 多次写入一个 TCP 帧或一次写入多个帧，操作系统仍可能重新分段。`StreamFrame` 单测在内存中遍历固定字节流的所有切分位置，并覆盖逐字节输入、合并输入、最大正文、残缺帧、非法帧头及连接隔离。真实连接另验证非法帧头触发断开。
 
 复验 Release 时，依次运行 `python -B scripts/remote.py test --config Release`、`python -B scripts/remote.py auth --config Release`、`python -B scripts/remote.py protocol --config Release` 和 `python -B scripts/remote.py websocket --config Release`。四条命令复用同一构建目录，每次集成检查都独立初始化数据。
+
+### 双节点集成检查
+
+[启动脚本](../scripts/auth_checks.py)在 `.cluster-*` 或 `.browser-*` 临时目录中，为同一个 `server/ChatServer` 可执行文件建立 `node_a` 和 `node_b` 两个工作目录，各自写入 `config.ini`。两进程共用本轮新建的 MySQL、Redis、StatusServer 和 GateServer。退出时检查两个节点均已从 Redis 注销，核对四个服务进程的输出，再清理临时目录。
+
+| 连接 | 配置 |
+| --- | --- |
+| 客户端到聊天节点 | `[SelfServer]` 的 `Name`、`Host`、`Port` 分别指定节点名、回环地址和独立 TCP 端口。StatusServer 与 GateServer 的 `[chatservers]` 使用同一份有序节点列表 |
+| 浏览器到网关 | `/ws/node_a` 和 `/ws/node_b` 各对应一个 TCP 端点，浏览器使用登录响应中的 `ws_path` |
+| 聊天节点之间 | `[SelfServer]` 的 `RPCSocket` 指定自己的 Unix socket。`[PeerServer]` 的 `Servers` 只列对端配置节，该节的 `Name` 和 `RPCSocket` 分别指向对端名称和监听路径 |
+
+未指定 `RPCSocket` 时仍按旧格式连接。本端使用 `SelfServer.Host` 和 `SelfServer.RPCPort` 监听 gRPC，对端配置节中的 `Host` 和 `Port` 指向该 gRPC 地址。双节点集成使用私有目录中的 Unix socket，旧地址格式由[单测](../tests/unit/ChatNodeTest.cpp)覆盖。
+
+[协议验收](../scripts/cluster_checks.py)按以下顺序执行。
+
+1. 七号和八号依次分到 A 和 B。在私聊 9 双向发送消息 41、42，逐条核对 1018 确认和对端经 gRPC 转发的 1019 推送。
+2. 等八号断线、路由清除后发送 43。此时轮转顺序指向 A，负载更低的 B 应优先分配。八号重新登录后只有一条未读，从 42 开始只补回 43，标记已读后未读清零。
+3. 七号在 A 重复登录，再转到 B。八号从 B 转到 A。每次旧连接收到 1021，后续心跳不能继续使用旧连接，旧令牌登录返回 1010。核对新会话和 Redis 路由，确认计数依次为 `1/1`、`0/2`、`1/1`。
+4. 八号断线后直接用原令牌连回 A，两个节点计数应立即恢复为 `1/1`。第三个账号按轮转分到 B，退出后双方继续跨节点互发 44、45。核对两端历史及 MySQL 的五条记录，最后检查路由、会话和计数清零。
+
+StatusServer 在分配时预留名额。直接重连会跳过该步骤，[ChatServer](../server/ChatServer/CServer.cpp) 在绑定和断开时以当前已绑定人数作为[计数下限](../server/ChatServer/LoginCount.h)，每 60 秒按实际在线人数校准。申请节点后没有连接的预留名额可能保留到下次校准。验收覆盖正常运行中的两个进程，不涉及节点宕机或跨主机故障转移。
+
+[浏览器验收](WEB.md#双账号联调)加 `--two-nodes` 后，除了检查私聊与历史，还会在首次登录、刷新重新登录和断线重连后，核对实际连接分别使用两个不同的 WebSocket 路径。
 
 ### 退出码
 

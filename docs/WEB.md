@@ -52,7 +52,10 @@ $LASTEXITCODE
 
 ```powershell
 python -B scripts/remote.py browser --config Release --tunnel --check-idle
+python -B scripts/remote.py browser --config Release --two-nodes --tunnel --check-idle
 ```
+
+第一条使用单个 ChatServer，两个浏览器都连接 `/ws/node_a`。第二条使用[两个聊天节点](BUILD.md#双节点集成检查)，在登录、刷新和断线重连后检查 Vite 当前代理的两条 WebSocket，要求 `/ws/node_a` 和 `/ws/node_b` 各有一条。节点分配和重复登录还可用 `python -B scripts/remote.py cluster --config Release` 单独复验。
 
 1. [远端执行脚本](../scripts/remote_runner.py)编译三个服务，在临时目录按锁文件安装依赖、构建 React 页面并运行 Vitest。前端失败时停止联调。
 2. [服务启动脚本](../scripts/auth_checks.py)在 `.browser-*` 一次性目录中使用新建的 MySQL、Redis 和动态端口。测试账号口令随机生成，仅在远端通过标准输入交给浏览器脚本。
@@ -63,7 +66,8 @@ python -B scripts/remote.py browser --config Release --tunnel --check-idle
 7. 八号退回窄屏列表，七号再发送 10 条。确认八号刷新并重新登录前后均显示 10 条未读。打开会话后依次收到 10 条和 3 条，逐条核对内容和顺序。返回列表后未读清零。
 8. 检查真实心跳。传入 `--check-idle` 时额外空闲 62 秒，要求两条原连接保持在线且各收到至少三次心跳成功应答。省略该选项时仍检查七号收到心跳应答。
 9. 单独断开八号的连接，七号发送一条消息。八号重连后检查原草稿、请求游标和历史新增的一条消息，核实没有实时推送代替离线补拉。八号再回复，双方各显示 15 条消息。
-10. 检查错误登录、重连期间退出和换号后的清理。再次登录八号，确认 15 条消息均已恢复。比对 MySQL 中的收发双方、顺序、条数、正文及已读游标。确认 Redis 会话消失，关闭测试进程并清理临时库。
+10. 检查错误登录、重连期间退出和换号后的清理。在左侧登录八号，确认 15 条消息均已恢复。
+11. 右侧再次登录八号。双节点时应分配到另一节点，单节点时仍使用原路径。左侧收到 1021 后返回登录页，右侧恢复完整历史。比对 MySQL 中的收发双方、顺序、条数、正文及已读游标。确认 Redis 会话消失，关闭测试进程并清理临时库。
 
 新环境已有 Chromium 所需的系统库时，可先在远端项目私有目录准备同版本浏览器。先核对当前身份、实际路径、目录所有者和磁盘余量，再在空的目标目录执行。
 

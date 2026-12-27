@@ -23,7 +23,7 @@
 - 三个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
 - 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为三个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。第三方头文件需能解析 `json/json.h`、`mysql_driver.h`、`cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
 - MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。[建表脚本](../sql/schema.sql) 包含 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。
-- 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Host/Port` 和 `StatusServer.Host/Port`。网关未指定 Host 时仅绑定回环地址。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。每个进程的工作目录应独立于远端同步目录。
+- 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Host/Port` 和 `StatusServer.Host/Port`。网关未指定 Host 时仅绑定回环地址。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。[双节点验收](BUILD.md#双节点集成检查)改用对端节的 `RPCSocket` 连接对方的 `SelfServer.RPCSocket`。每个进程的工作目录应独立于远端同步目录。
 - 存储连接配置使用 `Mysql.Host/Port/User/Passwd/Schema` 和 `Redis.Host/Port/Passwd`。配置 `Mysql.Socket`、`Redis.Socket`、`StatusServer.Socket` 或 `SelfServer.RPCSocket` 后，对应连接改用 Unix socket，聊天节点仍用 `SelfServer.Host/Port` 监听客户端。测试仅用随机口令和合成数据。网关沿用旧版直接比较密码的方式，Redis 令牌没有过期时间，内部 gRPC 依赖私有目录隔离，不可用于真实账号或对外提供服务。
 
 ## TCP 帧
