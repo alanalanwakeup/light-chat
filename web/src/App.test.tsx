@@ -1,7 +1,8 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from './App'
+import { TextChat } from './messages'
 import type { Account, ChatClient, Conversation, Session } from './client'
 
 const account: Account = { id: 7, name: '测试用户' }
@@ -28,6 +29,14 @@ function setup() {
     }
   }
   const client = { login: vi.fn<ChatClient['login']>().mockImplementation(async () => session()) }
+  function enableChat(query?: ConstructorParameters<typeof TextChat>[3], connection?: Session['connection']) {
+    const active = session()
+    const write = vi.fn()
+    const chat = new TextChat(account.id, write, active.closed, query)
+    chat.initialize(threads)
+    client.login.mockResolvedValueOnce({ ...active, messaging: chat, connection })
+    return { chat, write }
+  }
   render(<App client={client} />)
   const user = userEvent.setup()
   async function enter() {
@@ -36,7 +45,7 @@ function setup() {
     await user.type(password(), 'x')
     await user.click(button('登录'))
   }
-  return { user, client, enter, conversations, session }
+  return { user, client, enter, conversations, session, enableChat }
 }
 
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
@@ -104,8 +113,188 @@ describe('登录', () => {
     const { user, client } = setup()
     await user.click(button('体验离线演示'))
     expect(await screen.findByRole('log')).toBeVisible()
+    await user.type(draft(), '预览')
     expect(button('发送消息')).toBeDisabled()
     expect(client.login).not.toHaveBeenCalled()
+  })
+})
+
+describe('发送与接收', () => {
+  it('重连期间可编辑草稿但不能发送，恢复连接后可以继续发送或退出', async () => {
+    const { enter, user, enableChat } = setup()
+    let online = true
+    const listeners = new Set<() => void>()
+    const { write } = enableChat(undefined, {
+      online: () => online,
+      subscribe(listener) {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      },
+    })
+    function change(value: boolean) {
+      online = value
+      act(() => listeners.forEach(listener => listener()))
+    }
+    await enter()
+    await screen.findByRole('log')
+    await user.type(draft(), '草稿')
+    change(false)
+    expect(screen.getByRole('status')).toHaveTextContent('正在重连')
+    expect(button('发送消息')).toBeDisabled()
+    await user.type(draft(), '还在{Enter}')
+    expect(write).not.toHaveBeenCalled()
+    change(true)
+    expect(screen.getByText('已连接')).toBeVisible()
+    expect(draft()).toHaveValue('草稿还在')
+    await user.click(button('发送消息'))
+    expect(write).toHaveBeenCalledOnce()
+    change(false)
+    await user.click(button('退出登录'))
+    expect(listeners.size).toBe(0)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(email()).toHaveValue('')
+  })
+
+  it('窄屏列表和后台页面保留未读，回到可见私聊并确认后清除', async () => {
+    const media = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', () => media)
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    try {
+      const { enter, user, enableChat } = setup()
+      const confirmation = deferred<Record<string, unknown>>()
+      const query = vi.fn().mockResolvedValueOnce({
+        error: 0, thread_id: 30, last_message_id: 41, load_more: false,
+        chat_datas: [{ thread_id: 30, msg_id: 41, sender: 1, msg_content: '提醒',
+          chat_time: '2000-01-01 09:20:00', unique_id: 0 }],
+      }).mockReturnValueOnce(confirmation.promise)
+      const { chat } = enableChat(query)
+      await enter()
+      await screen.findByRole('log')
+      act(() => chat.receive(1019, { error: 0, thread_id: 30, fromuid: 1, touid: 7,
+        chat_datas: [{ message_id: 41, content: '提醒', chat_time: '2000-01-01 09:20:00', status: 2 }] }))
+      expect(screen.getByLabelText('1 条未读')).toBeVisible()
+      hidden.mockReturnValue(true)
+      fireEvent(document, new Event('visibilitychange'))
+      await user.click(button(/朋友甲/))
+      expect(query).not.toHaveBeenCalled()
+      hidden.mockReturnValue(false)
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+      expect(query.mock.calls).toEqual([
+        [1029, { thread_id: 30, message_id: 0 }],
+        [1039, { uid: 7, thread_id: 30, last_read_message_id: 41 }],
+      ])
+      expect(screen.getByLabelText('1 条未读')).toBeVisible()
+      await act(async () => confirmation.resolve({ error: 0, ...query.mock.calls[1][1] }))
+      expect(screen.queryByLabelText('1 条未读')).not.toBeInTheDocument()
+      expect(within(screen.getByRole('log')).getAllByText('提醒')).toHaveLength(1)
+    } finally {
+      hidden.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('历史和已读同步失败时分别提示，重试从已完成的分页继续', async () => {
+    const { enter, user, enableChat } = setup()
+    const confirmation = deferred<Record<string, unknown>>()
+    const query = vi.fn().mockResolvedValueOnce({ error: 1013 }).mockResolvedValueOnce({
+      error: 0, thread_id: 30, last_message_id: 41, load_more: false,
+      chat_datas: [{ thread_id: 30, msg_id: 41, sender: 1, msg_content: '历史文本',
+        chat_time: '2000-01-01 09:20:00' }],
+    }).mockResolvedValueOnce({ error: 1013 }).mockResolvedValueOnce({
+      error: 0, thread_id: 30, last_message_id: 41, load_more: false,
+    }).mockReturnValueOnce(confirmation.promise)
+    enableChat(query)
+    await enter()
+    expect(await screen.findByRole('alert')).toHaveTextContent('历史消息加载失败')
+    await user.click(button('重新同步'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('已读状态更新失败')
+    expect(screen.getByRole('log')).toHaveTextContent('历史文本')
+    expect(screen.getByLabelText('1 条未读')).toBeVisible()
+    await user.click(button('重新同步'))
+    const mark = { uid: 7, thread_id: 30, last_read_message_id: 41 }
+    await waitFor(() => expect(query).toHaveBeenNthCalledWith(5, 1039, mark))
+    expect(query.mock.calls[3]).toEqual([1029, { thread_id: 30, message_id: 41 }])
+    expect(screen.getByLabelText('1 条未读')).toBeVisible()
+    await act(async () => confirmation.resolve({ error: 0, ...mark }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('1 条未读')).not.toBeInTheDocument()
+  })
+
+  it('空白和超长文本不能发送，输入法选词不提交，支持换行、回车和按钮发送', async () => {
+    const { user, enter, enableChat } = setup()
+    const { write } = enableChat()
+    await enter()
+    const log = await screen.findByRole('log')
+    await user.type(draft(), '  ')
+    expect(button('发送消息')).toBeDisabled()
+    fireEvent.change(draft(), { target: { value: '好'.repeat(5001) } })
+    expect(screen.getByRole('alert')).toHaveTextContent('消息太长')
+    expect(button('发送消息')).toBeDisabled()
+    await user.clear(draft())
+    await user.type(draft(), '第一行{Shift>}{Enter}{/Shift}第二行')
+    fireEvent.keyDown(draft(), { key: 'Enter', isComposing: true })
+    fireEvent.keyDown(draft(), { key: 'Enter', keyCode: 229 })
+    expect(write).not.toHaveBeenCalled()
+    await user.keyboard('{Enter}')
+    expect(write.mock.calls[0][0].text_array[0].content).toBe('第一行\n第二行')
+    expect(draft()).toHaveValue('')
+    expect(button('发送消息')).toBeDisabled()
+    await user.type(draft(), '下一条')
+    await user.click(button('发送消息'))
+    expect(write).toHaveBeenCalledTimes(2)
+    expect(within(log).getAllByText('发送中…')).toHaveLength(2)
+    expect(button(/朋友甲/)).toHaveTextContent('下一条')
+    expect(draft()).toHaveFocus()
+  })
+
+  it('切换会话后收到推送和确认，各自更新且保留另一会话的草稿', async () => {
+    const { user, enter, enableChat } = setup()
+    const { chat, write } = enableChat()
+    await enter()
+    await screen.findByRole('log')
+    await user.type(draft(), '你好{Enter}')
+    await user.click(button(/Lin/))
+    await user.type(draft(), '未发送')
+    const sent = write.mock.calls[0][0]
+    const data = { message_id: 42, chat_time: '2000-01-01 12:00:00', status: 2 }
+    act(() => {
+      chat.receive(1018, { ...sent, error: 0, chat_datas: [{ ...data, ...sent.text_array[0] }] })
+      chat.receive(1019, { thread_id: 30, fromuid: 1, touid: 7, error: 0,
+        chat_datas: [{ ...data, message_id: 43, content: '收到' }] })
+    })
+    expect(screen.getByRole('log')).not.toHaveTextContent('收到')
+    expect(button(/朋友甲/)).toHaveTextContent('收到')
+    await user.click(button(/朋友甲/))
+    expect(screen.getByRole('log')).toHaveTextContent('已发送')
+    expect(screen.getByRole('log')).toHaveTextContent('收到')
+    expect(draft()).toHaveValue('')
+    await user.click(button(/Lin/))
+    expect(draft()).toHaveValue('未发送')
+  })
+
+  it('超时后点击重试保留单个气泡和新草稿', async () => {
+    const { enter, enableChat } = setup()
+    const { write } = enableChat()
+    await enter()
+    const log = await screen.findByRole('log')
+    vi.useFakeTimers()
+    try {
+      fireEvent.change(draft(), { target: { value: '待确认' } })
+      fireEvent.click(button('发送消息'))
+      act(() => vi.advanceTimersByTime(15000))
+      expect(log).toHaveTextContent('确认超时')
+      expect(button(/朋友甲/)).toHaveTextContent('待重试')
+      fireEvent.change(draft(), { target: { value: '新草稿' } })
+      fireEvent.click(button('重试'))
+      expect(write.mock.calls[1]).toEqual(write.mock.calls[0])
+      expect(within(log).getAllByText('待确认')).toHaveLength(1)
+      expect(log).toHaveTextContent('发送中…')
+      expect(screen.queryByRole('button', { name: '重试' })).not.toBeInTheDocument()
+      expect(draft()).toHaveValue('新草稿')
+      fireEvent.click(button('退出登录'))
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
