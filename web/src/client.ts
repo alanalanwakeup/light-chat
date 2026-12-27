@@ -57,7 +57,14 @@ export function remarkProblem(value: string) {
   return ''
 }
 
+export type SearchResult =
+  | { kind: 'self' }
+  | { kind: 'missing' }
+  | { kind: 'friend', id: number }
+  | { kind: 'stranger', user: Account }
+
 export interface Session {
+  searchUser?(key: string): Promise<SearchResult>
   updateRemark?(friendId: number, remark: string): Promise<void>
   refreshFriend?(friendId: number): Promise<boolean>
   openChat?(friendId: number): Promise<number>

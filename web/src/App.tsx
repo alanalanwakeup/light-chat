@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
+import { ArrowLeft, Inbox, MessageCircle } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { canMessage, textProblem } from './messages'
 import { ComposerTools, Sidebar } from './Tools'
+import { UserSearch } from './UserSearch'
 import { RemarkMenu } from './RemarkMenu'
 
 export function App({ client }: { client: ChatClient }) {
@@ -79,6 +80,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const person = people.find(contact => contact.id === selected) ?? people[0]
   const related = items.find(item => item.peer.id === person?.id)
   const label = directory ? '联系人' : '会话'
+  // 搜索区会展示远程结果，避免同时给出本地列表的空状态。
+  const showLocalList = !session.searchUser || !query.trim() || (directory ? people : filtered).length > 0
   const visible = useSyncExternalStore(watchVisibility,
     () => !document.hidden && (selected !== undefined || !narrow()?.matches))
   const peerId = directory ? person?.id : active?.peer.id
@@ -121,15 +124,9 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
       <Sidebar session={session} online={online} directory={directory} switchList={switchList} onLogout={onLogout} />
       <aside aria-label={label + '列表'}>
         <h1 className="sr-only">{label}</h1>
-        <div className="search">
-          <div>
-            <input aria-label={'搜索' + label} placeholder="搜索" value={query}
-              onChange={e => search(e.target.value)} />
-            {query && <button className="icon" aria-label="清空搜索" onClick={() => search('')}><X /></button>}
-          </div>
-          <button className="add" disabled title="添加好友暂未开放" aria-label="添加好友（暂未开放）" />
-        </div>
-        {directory && <div className="group-label">联系人</div>}
+        <UserSearch session={session} label={label} query={query} selected={selected}
+          ready={online && list.status === 'ready'} change={search} enterChat={id => switchList(false, id)} />
+        {directory && showLocalList && <div className="group-label">联系人</div>}
         <div className="threads">
           {!directory && list.status === 'loading' && <p role="status">正在加载会话…</p>}
           {!directory && online && list.status === 'error' && (
@@ -138,7 +135,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
               <button onClick={() => setAttempt(attempt + 1)}>重新加载</button>
             </div>
           )}
-          {(directory ? !people.length : list.status === 'ready' && !filtered.length) && (
+          {showLocalList && (directory ? !people.length : list.status === 'ready' && !filtered.length) && (
             <div className="notice" role="status">
               <Inbox />{(directory ? contacts : items).length ? '没有匹配的' + label : '暂无' + label}
             </div>

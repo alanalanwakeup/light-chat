@@ -140,6 +140,31 @@ aside { background: #f7f7f8; }
 .search input { outline: none; font-size: 13px; }
 .search .icon { width: 24px; color: #666; }
 .add { width: 24px; height: 24px; background: url('./qt/add_friend_normal.png') center / contain; }
+.lookup { flex: none; background: white; border-bottom: 1px solid #ededed; }
+.lookup > button, .lookup-user {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 14px;
+  width: 100%;
+  min-height: 70px;
+}
+.lookup > button:hover:enabled { background: #eee; }
+.lookup > button:disabled { color: #888; }
+.lookup svg:first-child { width: 40px; height: 40px; padding: 9px; color: white; background: #07c160; border-radius: 4px; }
+.lookup svg:last-child { width: 18px; margin-left: auto; color: #aaa; }
+.lookup p { margin: 0 14px 14px; text-align: center; color: #666; }
+.lookup [role="alert"] { color: #b52626; }
+.lookup-user {
+  border-top: 1px solid #eee;
+  padding-block: 10px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 20px;
+  color: #777;
+}
+.lookup-user .avatar { width: 40px; height: 40px; }
+.lookup-user strong { color: #222; font-weight: 400; font-size: 15px; }
 .threads, .history { flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #adaaa9 transparent; }
 .inbox:has(.reconnecting) .threads { padding-top: 30px; }
 .thread {

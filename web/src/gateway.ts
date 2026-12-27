@@ -1,4 +1,4 @@
-import { remarkProblem, type Account, type ChatClient, type Conversation, type Session } from './client'
+import { remarkProblem, type Account, type ChatClient, type Conversation, type SearchResult, type Session } from './client'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -185,6 +185,26 @@ class OnlineSession implements Session {
   private updateFriend(peer: Account) {
     this.contacts = this.contacts.map(person => person.id === peer.id ? peer : person)
     this.messaging.updatePeer(peer)
+  }
+
+  async searchUser(value: string): Promise<SearchResult> {
+    const channel = this.channel
+    if (channel.closed.aborted || !this.connected) throw new Error()
+    const key = value.trim()
+    if (!/^[a-z0-9]{1,20}$/i.test(key)) return { kind: 'missing' }
+    // 1007 的 uid 是原始搜索词。前导零可能属于另一个人的完整 LightChat ID。
+    const result = await channel.request(1007, { uid: key })
+    if (channel.closed.aborted) throw new Error()
+    if (result.error === 1011) return { kind: 'missing' }
+    if (result.error !== 0 || typeof result.relation_active !== 'boolean' ||
+        typeof result.name !== 'string' || typeof result.lightchat_id !== 'string') throw new Error()
+    const user = profile(result)
+    const numericMatch = /^[0-9]+$/.test(key) && user.id === Number(key)
+    if (!user.handle || user.id > 2147483647 ||
+        (user.handle.toLowerCase() !== key.toLowerCase() && !numericMatch)) throw new Error()
+    if (user.id === this.uid) return { kind: 'self' }
+    if (result.relation_active && this.friend(user.id)) return { kind: 'friend', id: user.id }
+    return { kind: 'stranger', user }
   }
 
   async updateRemark(id: number, value: string) {
