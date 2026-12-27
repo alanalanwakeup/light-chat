@@ -236,6 +236,7 @@ def verify_services(db, bin_dir, log, options):
 def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
     email = "seven@example.invalid"
     client = connect()
+    check("未登录不能查找用户", request(client, 1007, {"uid": "demoeight"}) == {"error": 1011})
     check("无令牌记录", request(client, 1005, {"uid": 7, "token": marker}) == {"error": 1011})
     seven = ticket(7, "seven")
     check("错误令牌", request(client, 1005, {"uid": 7, "token": marker}) == {"error": 1010})
@@ -274,6 +275,7 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
           == "demoeight")
     check("非好友不返回资料", request(outsider, 1045, {"uid": 10, "friend_id": 8})
           == {"error": 0, "uid": 10, "friend_id": 8, "relation_active": False})
+    verify_search(db, client, outsider, check)
     verify_remarks(db, client, outsider, check, sensitive)
     check("拒绝非成员历史", request(outsider, 1029, history) == {"error": 1011})
     check("拒绝非成员已读", request(outsider, 1039, {
@@ -287,6 +289,37 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
         SELECT COUNT(*) FROM chat_message;
         SELECT user_id,last_read_message_id FROM chat_thread_read_state ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
+
+
+def verify_search(db, client, outsider, check):
+    def find(key, sock=client):
+        return request(sock, 1007, {"uid": key})
+
+    eight = {"error": 0, "uid": 8, "name": "八号", "lightchat_id": "demoeight",
+             "sex": 0, "relation_active": True}
+    db.sql("""
+        INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES
+          (11,'十一号','00000008','eleven@example.invalid','','',''),
+          (12,'十二号','999999999999','twelve@example.invalid','','','');
+    """, "lightchat")
+    check("按完整 ID 查好友只返回公开字段", find("demoeight") == eight)
+    check("查本人不标为好友", find("demoseven") == {
+        "error": 0, "uid": 7, "name": "七号", "lightchat_id": "demoseven",
+        "sex": 0, "relation_active": False})
+    check("完整数字 ID 优先于同值 uid", find("00000008") == {
+        "error": 0, "uid": 11, "name": "十一号", "lightchat_id": "00000008",
+        "sex": 0, "relation_active": False})
+    check("超出整数范围仍可命中完整 ID", find("999999999999").get("uid") == 12)
+    check("纯数字未命中 ID 时按编号查找", find("008") == eight)
+    check("未命中、前缀、混合字符及越界编号不返回资料", all(
+        find(key) == {"error": 1011} for key in ("demoeig", "8abc", "999999999998", "0", "甲")))
+    check("不接受数字字段或额外身份", find(7) == {"error": 1001}
+          and request(client, 1007, {"uid": "8", "fromuid": 10}) == {"error": 1001})
+    check("陌生人按编号查询无好友关系", find("8", outsider) == {**eight, "relation_active": False})
+    db.sql("UPDATE friend SET status=0 WHERE self_id=8 AND friend_id=7", "lightchat")
+    check("对方关系失效后查询不再标为好友", find("demoeight") == {**eight, "relation_active": False})
+    db.sql("UPDATE friend SET status=1 WHERE self_id=8 AND friend_id=7", "lightchat")
+    check("查找不写入用户缓存", db.redis("EXISTS ubaseinfo_11 lightchatidinfo_00000008") == ["0"])
 
 
 def verify_remarks(db, client, outsider, check, sensitive):

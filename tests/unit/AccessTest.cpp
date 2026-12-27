@@ -83,6 +83,27 @@ TEST(Access, UsesBoundIdentity) {
     EXPECT_EQ(UidInvalid, Check(7, 999, R"({"uid":7})"));
 }
 
+TEST(Access, SearchFallbackRequiresWholePositiveUid) {
+    EXPECT_EQ(8, SearchFallbackUid("008"));
+    EXPECT_EQ(2147483647, SearchFallbackUid("2147483647"));
+    for (const auto* key : {"", "0", "-8", "+8", "8abc", "8.0", " 8", "2147483648", "999999999999"}) {
+        EXPECT_EQ(0, SearchFallbackUid(key));
+    }
+}
+
+TEST(Access, SearchUsesBoundSessionAndStringTarget) {
+    EXPECT_EQ(Success, Check(7, 1007, R"({"uid":"demoeight"})"));
+    EXPECT_EQ(Success, Check(7, 1007, R"({"uid":"00000008"})"));
+    EXPECT_EQ(Success, Check(7, 1007, R"({"uid":"7"})"));
+    EXPECT_EQ(UidInvalid, Check(0, 1007, R"({"uid":"demoeight"})"));
+    EXPECT_EQ(Error_Json, Check(7, 1007, R"({"uid":7})"));
+    EXPECT_EQ(Error_Json, Check(7, 1007, R"({})"));
+    EXPECT_EQ(Error_Json, Check(7, 1007, R"({"uid":"8","fromuid":8})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1007, R"({"uid":""})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1007, R"({"uid":"  "})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1007, R"({"uid":"000000000000000000008"})"));
+}
+
 TEST(Access, RemarkRequiresBoundUserAndDistinctFriend) {
     EXPECT_EQ(Success, Check(7, 1041, R"({"uid":7,"friend_id":8,"remark":"同桌"})"));
     EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"uid":8,"friend_id":7,"remark":"同桌"})"));
