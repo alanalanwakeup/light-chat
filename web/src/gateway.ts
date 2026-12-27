@@ -22,6 +22,8 @@ function profile(data: Body, useRemark = false): Account {
   const account: Account = { id, name: remark || name || handle || `用户 ${id}`, handle }
   if (useRemark) {
     account.remark = remark
+    account.publicName = name
+    account.sex = data.sex === 1 || data.sex === 2 ? data.sex : 0
     account.relation = data.relation_active === false ? 'inactive' : 'active'
   }
   return account
@@ -199,10 +201,11 @@ class OnlineSession implements Session {
         this.updateFriend({ ...peer, relation: 'inactive' })
         return false
       }
-      // 1046 即使只带关系状态也有效，不能因此丢掉 1006 中的名字和 LightChat ID。
+      // 1046 可能只有关系状态。缺少的字段沿用原资料，不能用备注填充公开名字。
       this.updateFriend(profile({
         uid: id, remark: peer.remark,
-        name: result.name ?? peer.name, lightchat_id: result.lightchat_id ?? peer.handle,
+        name: result.name ?? peer.publicName, lightchat_id: result.lightchat_id ?? peer.handle,
+        sex: result.sex === undefined ? peer.sex : result.sex,
       }, true))
       return true
     } catch {

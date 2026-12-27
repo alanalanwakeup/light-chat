@@ -5,7 +5,10 @@ export interface Credentials {
 
 export interface Account {
   id: number
+  // name 是列表和标题使用的显示名，好友有备注时会与公开名字不同。
   name: string
+  publicName?: string
+  sex?: 0 | 1 | 2
   handle?: string
   remark?: string
   relation?: 'checking' | 'active' | 'inactive' | 'error'

@@ -179,13 +179,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
             <h2>联系人资料</h2>
           </header>
           <div className="profile">
-            <div className="identity">
-              <Avatar person={person} />
-              <div>
-                <h3>{person.name}</h3>
-                {person.handle && <div>LightChat ID <span>{person.handle}</span></div>}
-              </div>
-            </div>
+            <ContactIdentity person={person} />
             {list.status === 'ready' && (related || session.openChat) ? (
               <div className="actions">
                 <button className="open-chat" onClick={openChat}
@@ -209,6 +203,29 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         <section className="placeholder"><MessageCircle />请选择{label}</section>
       )}
     </main>
+  )
+}
+
+function ContactIdentity({ person }: { person: Account }) {
+  const sex = person.sex ?? 0
+  return (
+    <div className="identity">
+      <Avatar person={person} />
+      <div>
+        <div className="profile-name">
+          <h3>{person.name}</h3>
+          <span className="sex" data-sex={sex}>
+            <span className="sr-only">性别</span>{['未知', '男', '女'][sex]}
+          </span>
+        </div>
+        {(person.publicName || person.handle) && (
+          <dl>
+            {person.publicName && <><dt>名字</dt><dd>{person.publicName}</dd></>}
+            {person.handle && <><dt>LightChat ID</dt><dd>{person.handle}</dd></>}
+          </dl>
+        )}
+      </div>
+    </div>
   )
 }
 

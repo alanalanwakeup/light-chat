@@ -208,9 +208,30 @@ time { flex: none; color: #888; font-size: 12px; }
   overflow-wrap: anywhere;
 }
 .identity .avatar { width: 72px; height: 72px; object-fit: contain; }
+.identity > div { min-width: 0; }
+.profile-name { display: flex; align-items: center; gap: 8px; }
 .identity h3 { font-size: 21px; font-weight: 500; color: #111; }
-.identity h3 + div { margin-top: 9px; }
-.identity span { color: #222; margin-left: 6px; }
+.sex {
+  flex: none;
+  min-width: 26px;
+  padding: 0 6px;
+  border-radius: 9px;
+  background: #eee;
+  color: #777;
+  font-size: 12px;
+  line-height: 18px;
+  text-align: center;
+}
+.sex[data-sex="1"] { background: #eaf4ff; color: #2784d9; }
+.sex[data-sex="2"] { background: #fff0f2; color: #e85b73; }
+.identity dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 8px;
+  margin: 5px 0 0;
+  line-height: 22px;
+}
+.identity dd { margin: 0; color: #222; }
 .actions { display: flex; justify-content: space-around; padding: 24px 8%; }
 .actions button { font-size: 13px; color: #5d6f8f; min-width: 58px; }
 .actions button::before {
