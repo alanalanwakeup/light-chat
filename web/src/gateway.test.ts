@@ -494,3 +494,189 @@ describe('历史和已读同步', () => {
       session.close()
     })
 })
+
+async function reconnect() {
+  await vi.advanceTimersByTimeAsync(1000)
+  socket.open()
+  expect(socket.last()).toEqual({ id: 1005, body: { uid: 7, token: ticket.token } })
+  socket.reply(1006, login)
+  await flush()
+  expect(socket.last()).toEqual({ id: 1025, body: { uid: 7, thread_id: 0 } })
+}
+
+describe('心跳与重连', () => {
+  it('心跳和历史各自等待应答，收到心跳后保持连接，退出清理所有计时器', async () => {
+    const { session, chat } = await ready()
+    await vi.advanceTimersByTimeAsync(19999)
+    chat.view(9)
+    expect(socket.last().id).toBe(1029)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(socket.last()).toEqual({ id: 1023, body: { fromuid: 7 } })
+    socket.reply(1024, { error: 0 })
+    socket.reply(1030, history([41]))
+    await vi.advanceTimersByTimeAsync(20000)
+    expect((await session.conversations())[0].sync).toBe('ready')
+    expect(socket.last().id).toBe(1023)
+    socket.reply(1024, { error: 0 })
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(socket.close).not.toHaveBeenCalled()
+    session.close()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('未收到心跳应答时断开旧连接，只用原路径和内存中的令牌重连', async () => {
+    const { session } = await ready()
+    const before = socket
+    const change = vi.fn()
+    const unsubscribe = session.connection!.subscribe(change)
+    await vi.advanceTimersByTimeAsync(29999)
+    expect(session.connection!.online()).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(before.close).toHaveBeenCalledOnce()
+    expect(session.connection!.online()).toBe(false)
+    expect(session.closed.aborted).toBe(false)
+    await reconnect()
+    expect(socket).not.toBe(before)
+    expect(socket.url.href).toBe(before.url.href)
+    expect(session.connection!.online()).toBe(false)
+    socket.reply(1026, page)
+    await flush()
+    expect(change).toHaveBeenCalledTimes(2)
+    expect(session.connection!.online()).toBe(true)
+    expect(http).toHaveBeenCalledOnce()
+    unsubscribe()
+    socket.onclose?.()
+    await vi.advanceTimersByTimeAsync(999)
+    const old = socket
+    await vi.advanceTimersByTimeAsync(1)
+    expect(socket).not.toBe(old)
+    expect(change).toHaveBeenCalledTimes(2)
+    session.close()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('重试逐次退避，到达上限后结束登录，不会重复安排计时器', async () => {
+    const { session } = await ready()
+    socket.onerror?.()
+    socket.onclose?.()
+    for (const delay of [1000, 2000, 4000, 8000, 16000]) {
+      const previous = socket
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(delay - 1)
+      expect(socket).toBe(previous)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket).not.toBe(previous)
+      socket.onclose?.()
+    }
+    expect(session.closed.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(http).toHaveBeenCalledOnce()
+  })
+
+  it.each(['waiting', 'opening', 'authenticating', 'loading'])(
+    '退出时取消旧账号的重连，后续登录不受影响（%s）', async phase => {
+      const { session, chat } = await ready()
+      socket.onerror?.()
+      if (phase !== 'waiting') await vi.advanceTimersByTimeAsync(1000)
+      if (phase === 'authenticating' || phase === 'loading') socket.open()
+      if (phase === 'loading') {
+        socket.reply(1006, login)
+        await flush()
+      }
+      const old = socket
+      session.close()
+      await flush()
+      expect(vi.getTimerCount()).toBe(0)
+      http.mockResolvedValueOnce(response({ ...ticket, uid: 8 }))
+      const next = start()
+      await flush()
+      socket.open()
+      socket.reply(1006, { uid: 8, name: '八号', error: 0 })
+      const current = await next
+      const fresh = socket
+      old.open()
+      old.reply(1006, login)
+      old.reply(1026, page)
+      old.reply(1019, push)
+      await vi.advanceTimersByTimeAsync(17000)
+      expect(socket).toBe(fresh)
+      expect(current.account.id).toBe(8)
+      expect(current.contacts).toEqual([])
+      expect(current.connection!.online()).toBe(true)
+      expect(chat.send(9, '好')).toBe(false)
+      current.close()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+  it.each([{ error: 1010 }, { error: 1011 }, { uid: 8 }])(
+    '重连鉴权被拒或身份不一致时立即结束（用例 %#）', async fields => {
+      const { session } = await ready()
+      socket.onclose?.()
+      await vi.advanceTimersByTimeAsync(1000)
+      socket.open()
+      socket.reply(1006, { ...login, ...fields })
+      await flush()
+      expect(session.closed.aborted).toBe(true)
+      expect(socket.close).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+  it('收到下线通知后不争抢登录', async () => {
+    const { session } = await ready()
+    const first = socket
+    socket.reply(1021, { uid: 7, error: 0 })
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(socket).toBe(first)
+    expect(session.closed.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('首次加载超时后自动恢复列表，随后能重新订阅会话', async () => {
+    const session = await connect()
+    const observe = vi.fn()
+    session.messaging!.subscribe(observe)
+    const failed = expect(session.conversations()).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(15000)
+    await failed
+    await reconnect()
+    socket.reply(1026, page)
+    await flush()
+    expect(observe).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: 9 })]))
+    expect(session.connection!.online()).toBe(true)
+    session.close()
+  })
+
+  it('重连从旧游标补拉，合并待确认和交错推送，不会重复发信或累计未读', async () => {
+    const { session, chat, messages } = await ready()
+    chat.view(9)
+    socket.reply(1030, history([41]))
+    await flush()
+    chat.send(9, '好')
+    const key = socket.last().body.text_array[0].unique_id
+    const old = socket
+    socket.onclose?.()
+    expect(chat.send(9, '好')).toBe(false)
+    chat.retry(9, key)
+    expect(await messages()).toMatchObject([{ id: 41 }, { id: key, state: 'timeout' }])
+    await reconnect()
+    socket.reply(1019, { ...push, chat_datas: [{ ...row, message_id: 43 }, { ...row, message_id: 44 }] })
+    socket.reply(1026, { ...page, threads: [{ ...thread, latest_message_id: 43, unread_count: 2 }] })
+    await flush()
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 9, message_id: 41 } })
+    old.reply(1019, { ...push, chat_datas: [{ ...row, message_id: 50 }] })
+    socket.reply(1030, { ...history([42, 43, 44]), chat_datas: [
+      { ...historyRow(42, 7), client_id: key }, historyRow(43), historyRow(44),
+    ] })
+    await flush()
+    expect((await messages()).map(m => m.id)).toEqual([41, 42, 43, 44])
+    expect((await session.conversations())[0].unread).toBe(3)
+    expect(socket.send.mock.calls.map(([data]) => JSON.parse(data).id)).toEqual([1005, 1025, 1029])
+    chat.markRead(9, 44)
+    socket.reply(1040, { ...socket.last().body, error: 0 })
+    await flush()
+    expect((await session.conversations())[0].unread).toBe(0)
+    expect(chat.send(9, '好')).toBe(true)
+    expect(socket.last().id).toBe(1017)
+    session.close()
+  })
+})
