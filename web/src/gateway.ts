@@ -19,7 +19,12 @@ function profile(data: Body, useRemark = false): Account {
   const handle = typeof data.lightchat_id === 'string' ? data.lightchat_id.trim() : ''
   const remark = useRemark && typeof data.remark === 'string' ? data.remark.trim() : ''
   const name = typeof data.name === 'string' ? data.name.trim() : ''
-  return { id, name: remark || name || handle || `用户 ${id}`, handle }
+  const account: Account = { id, name: remark || name || handle || `用户 ${id}`, handle }
+  if (useRemark) {
+    account.remark = remark
+    account.relation = data.relation_active === false ? 'inactive' : 'active'
+  }
+  return account
 }
 
 async function loadThreads(channel: Channel, uid: number, contacts: readonly Account[]) {
@@ -37,7 +42,7 @@ async function loadThreads(channel: Channel, uid: number, contacts: readonly Acc
       if (id <= cursor || row.type !== 'private' || left === right ||
           (left !== uid && right !== uid)) throw new Error()
       const other = left === uid ? right : left
-      const peer = peers.get(other) ?? { id: other, name: `用户 ${other}` }
+      const peer = peers.get(other) ?? { id: other, name: `用户 ${other}`, relation: 'inactive' as const }
       const latestId = row.latest_message_id === 0 ? 0 : positive(row.latest_message_id)
       const unread = row.unread_count === 0 || row.unread_count === undefined ? 0 : positive(row.unread_count)
       if (unread > latestId) throw new Error()
@@ -68,6 +73,8 @@ class OnlineSession implements Session {
   private attempt = 0
   private retryTimer?: number
   private loading?: Promise<readonly Conversation[]>
+  private opening = new Map<number, Promise<number>>()
+  private discovering = new Map<number, Promise<Conversation[]>>()
   readonly messaging: TextChat
   account: Account
   contacts: readonly Account[]
@@ -88,6 +95,11 @@ class OnlineSession implements Session {
     this.contacts = info.contacts
     this.messaging = new TextChat(uid, body => this.channel.send(1017, body), this.closed,
       (id, body) => this.channel.request(id, body))
+    this.messaging.onUnknown = (id, sender, push) => void this.discover(id, sender, push)
+    this.messaging.onInactive = id => {
+      const friend = this.friend(id)
+      if (friend) this.updateFriend({ ...friend, relation: 'inactive' })
+    }
     this.watch(channel)
     this.start(channel)
   }
@@ -96,6 +108,8 @@ class OnlineSession implements Session {
     channel.closed.addEventListener('abort', () => {
       if (this.closed.aborted || this.channel !== channel) return
       if (channel.permanent) return this.close()
+      this.opening.clear()
+      this.discovering.clear()
       this.messaging.suspend()
       this.setConnected(false)
       this.schedule()
@@ -158,6 +172,94 @@ class OnlineSession implements Session {
       return this.messaging.initialize(items)
     }).finally(() => { this.loading = undefined })
     return this.loading
+  }
+
+  private friend(id: number) {
+    return this.contacts.find(person => person.id === id)
+  }
+
+  private updateFriend(peer: Account) {
+    this.contacts = this.contacts.map(person => person.id === peer.id ? peer : person)
+    this.messaging.updatePeer(peer)
+  }
+
+  async refreshFriend(id: number) {
+    const peer = this.friend(id)
+    const channel = this.channel
+    if (!peer || id === this.uid || !this.connected || channel.closed.aborted) return false
+    const checking: Account = { ...peer, relation: 'checking' }
+    this.updateFriend(checking)
+    try {
+      const result = await channel.request(1045, { uid: this.uid, friend_id: id })
+      // 重连、更新的查询或发送被拒都可以使旧应答失效。
+      if (channel.closed.aborted || this.friend(id) !== checking) return false
+      if (result.error !== 0 || result.uid !== this.uid || result.friend_id !== id ||
+          typeof result.relation_active !== 'boolean') throw new Error()
+      if (!result.relation_active) {
+        this.updateFriend({ ...peer, relation: 'inactive' })
+        return false
+      }
+      // 1046 即使只带关系状态也有效，不能因此丢掉 1006 中的名字和 LightChat ID。
+      this.updateFriend(profile({
+        uid: id, remark: peer.remark,
+        name: result.name ?? peer.name, lightchat_id: result.lightchat_id ?? peer.handle,
+      }, true))
+      return true
+    } catch {
+      if (!channel.closed.aborted && this.friend(id) === checking) {
+        this.updateFriend({ ...peer, relation: 'error' })
+      }
+      return false
+    }
+  }
+
+  openChat(friendId: number) {
+    const pending = this.opening.get(friendId)
+    if (pending) return pending
+    const request = this.getOrCreate(friendId).finally(() => {
+      if (this.opening.get(friendId) === request) this.opening.delete(friendId)
+    })
+    this.opening.set(friendId, request)
+    return request
+  }
+
+  private async getOrCreate(id: number) {
+    const channel = this.channel
+    if (!this.messaging.current || !await this.refreshFriend(id) || channel.closed.aborted) throw new Error()
+    const existing = this.messaging.current.find(thread => thread.peer.id === id)
+    if (existing) return existing.id
+    const result = await channel.request(1027, { uid: this.uid, other_id: id })
+    const peer = this.friend(id)
+    if (channel.closed.aborted || result.uid !== this.uid || result.other_id !== id ||
+        peer?.relation !== 'active') throw new Error()
+    if (result.error === 1017) this.updateFriend({ ...peer, relation: 'inactive' })
+    if (result.error !== 0) throw new Error()
+    const threadId = positive(result.thread_id)
+    this.messaging.addThread({ id: threadId, peer, messages: [], unread: 0, latestId: 0 })
+    return threadId
+  }
+
+  // 首次来信可能早于本地建聊应答。只合并服务端确认属于当前双方的线程，不覆盖其他会话。
+  private async discover(id: number, sender: number, push: Body) {
+    const channel = this.channel
+    if (!this.friend(sender) || sender === this.uid || channel.closed.aborted) return
+    let request = this.discovering.get(id)
+    if (!request) {
+      request = loadThreads(channel, this.uid, this.contacts)
+      this.discovering.set(id, request)
+    }
+    try {
+      const items = await request
+      const item = items.find(thread => thread.id === id && thread.peer.id === sender)
+      const peer = this.friend(sender)
+      if (!item || !peer || channel.closed.aborted) return
+      this.messaging.addThread({ ...item, peer })
+      this.messaging.receive(1019, push)
+    } catch {
+      // 无法核实的推送不展示。后续推送或重连时可重新拉取列表。
+    } finally {
+      if (this.discovering.get(id) === request) this.discovering.delete(id)
+    }
   }
 
   close() {

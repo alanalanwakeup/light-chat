@@ -3,7 +3,7 @@ import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
-import { textProblem } from './messages'
+import { canMessage, textProblem } from './messages'
 import { ComposerTools, Sidebar } from './Tools'
 
 export function App({ client }: { client: ChatClient }) {
@@ -54,6 +54,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<number>()
   const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const [opening, setOpening] = useState<'pending' | 'error'>()
+  const visit = useRef(0)
 
   useEffect(() => {
     let current = true
@@ -76,6 +78,31 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const person = people.find(contact => contact.id === selected) ?? people[0]
   const related = items.find(item => item.peer.id === person?.id)
   const label = directory ? '联系人' : '会话'
+  const visible = useSyncExternalStore(watchVisibility,
+    () => !document.hidden && (selected !== undefined || !narrow()?.matches))
+  const peerId = directory ? person?.id : active?.peer.id
+
+  useLayoutEffect(() => {
+    setOpening(undefined)
+    if (visible && online && peerId && list.status === 'ready') void session.refreshFriend?.(peerId)
+    return () => { visit.current++ }
+  }, [session, directory, peerId, selected, visible, online, list.status])
+
+  async function openChat() {
+    if (!session.openChat) {
+      if (related) switchList(false, related.id)
+      return
+    }
+    if (!online || opening === 'pending' || !canMessage(person)) return
+    const current = visit.current
+    setOpening('pending')
+    try {
+      const id = await session.openChat(person.id)
+      if (current === visit.current) switchList(false, id)
+    } catch {
+      if (current === visit.current) setOpening('error')
+    }
+  }
 
   function search(value: string) {
     setQuery(value)
@@ -159,20 +186,24 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
                 {person.handle && <div>LightChat ID <span>{person.handle}</span></div>}
               </div>
             </div>
-            {related ? (
+            {list.status === 'ready' && (related || session.openChat) ? (
               <div className="actions">
-                <button className="open-chat" onClick={() => switchList(false, related.id)}>
-                  {session.messaging ? '发消息' : '查看会话'}
+                <button className="open-chat" onClick={openChat}
+                  disabled={!online || opening === 'pending' || !canMessage(person)}>
+                  {opening === 'pending' ? '正在打开…' : session.messaging ? '发消息' : '查看会话'}
                 </button>
                 <button className="voice" disabled title="语音聊天暂未开放">语音聊天</button>
                 <button className="video" disabled title="视频聊天暂未开放">视频聊天</button>
               </div>
             ) : list.status === 'ready' && <div className="no-thread">尚未建立会话</div>}
+            {online && <RelationNotice peer={person} session={session} />}
+            {online && opening === 'error' && canMessage(person) &&
+              <div className="sync" role="alert">无法打开会话，请重试</div>}
           </div>
         </section>
       ) : !directory && active ? (
         <Chat key={selected ?? 'first-' + active.id} account={account} thread={active} back={back}
-          messaging={session.messaging} online={online} opened={selected !== undefined}
+          session={session} online={online} visible={visible}
           draft={drafts[active.id] ?? ''} edit={text => setDrafts({ ...drafts, [active.id]: text })} />
       ) : (
         <section className="placeholder"><MessageCircle />请选择{label}</section>
@@ -181,19 +212,30 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   )
 }
 
+function RelationNotice({ peer, session }: { peer: Account, session: Session }) {
+  if (canMessage(peer)) return null
+  if (peer.relation === 'checking') return <div className="sync" role="status">正在核对好友关系…</div>
+  return (
+    <div className="sync" role="alert">
+      {peer.relation === 'inactive' ? '好友关系已失效，无法发送消息' : '好友关系查询失败'}
+      <button onClick={() => session.refreshFriend?.(peer.id)}>重新检查</button>
+    </div>
+  )
+}
+
 interface ChatProps {
   account: Account
   thread: Conversation
-  messaging?: Messaging
+  session: Session
   online: boolean
-  opened: boolean
+  visible: boolean
   back: () => void
   draft: string
   edit: (value: string) => void
 }
 
-function Delivery({ message, threadId, messaging, online }: {
-  message: Message, threadId: number, messaging?: Messaging, online: boolean
+function Delivery({ message, threadId, messaging, canRetry }: {
+  message: Message, threadId: number, messaging?: Messaging, canRetry: boolean
 }) {
   if (!('state' in message)) {
     return <span className="sent" title="已发送"><span className="sr-only">已发送</span></span>
@@ -202,7 +244,7 @@ function Delivery({ message, threadId, messaging, online }: {
   return (
     <>
       <span>{message.state === 'timeout' ? '确认超时' : '发送失败'}</span>
-      <button disabled={!online} onClick={() => messaging?.retry(threadId, message.id)}>重试</button>
+      <button disabled={!canRetry} onClick={() => messaging?.retry(threadId, message.id)}>重试</button>
     </>
   )
 }
@@ -218,15 +260,14 @@ function watchVisibility(update: () => void) {
   }
 }
 
-function Chat({ account, thread, messaging, online, opened, back, draft, edit }: ChatProps) {
+function Chat({ account, thread, session, online, visible, back, draft, edit }: ChatProps) {
+  const { messaging } = session
   const { peer, messages } = thread
   const history = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const nextCaret = useRef<number | null>(null)
   const problem = messaging && textProblem(draft)
-  const canSend = online && !!messaging && !!draft.trim() && !problem
-  const visible = useSyncExternalStore(watchVisibility,
-    () => !document.hidden && (opened || !narrow()?.matches))
+  const canSend = online && canMessage(peer) && !!messaging && !!draft.trim() && !problem
 
   useEffect(() => {
     if (!visible || !messaging) return
@@ -272,6 +313,7 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
         <button className="icon back" aria-label="返回会话列表" onClick={back}><ArrowLeft /></button>
         <h2>{peer.name}</h2>
       </header>
+      {online && <RelationNotice peer={peer} session={session} />}
       {thread.sync === 'loading' && !messages.length && <div className="sync" role="status">正在同步消息…</div>}
       {(thread.sync === 'error' || thread.sync === 'readError') && (
         <div className="sync" role="alert">
@@ -295,7 +337,8 @@ function Chat({ account, thread, messaging, online, opened, back, draft, edit }:
                 <p>{message.text}</p>
                 {message.mine && (
                   <div className="delivery">
-                    <Delivery online={online} message={message} threadId={thread.id} messaging={messaging} />
+                    <Delivery canRetry={online && canMessage(peer)} message={message}
+                      threadId={thread.id} messaging={messaging} />
                   </div>
                 )}
               </div>

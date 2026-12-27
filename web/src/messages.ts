@@ -1,5 +1,5 @@
 import { historyPage, liveEntry, type Body, type Entry } from './history'
-import type { Conversation, Message, Messaging } from './client'
+import type { Account, Conversation, Message, Messaging } from './client'
 
 // ChatServer 的 JSON 应答可能把每个 UTF-16 码元写成 6 字节的转义序列。
 // 在 32000 字节的 TCP 正文内给字段和格式化留出空间。
@@ -11,10 +11,16 @@ export function textProblem(text: string) {
   return ''
 }
 
+export function canMessage(peer: Account) {
+  return peer.relation === undefined || peer.relation === 'active'
+}
+
 type Listener = (items: readonly Conversation[]) => void
 type Query = (id: 1029 | 1039, body: Body) => Promise<Body>
 
 export class TextChat implements Messaging {
+  onUnknown?: (threadId: number, sender: number, push: Body) => void
+  onInactive?: (friendId: number) => void
   private listeners = new Set<Listener>()
   private timers = new Map<string, number>()
   private early: Body[] = []
@@ -91,6 +97,36 @@ export class TextChat implements Messaging {
 
   private find(id: number) {
     return this.threads?.find(t => t.id === id)
+  }
+
+  // 只追加已由 1026 或 1028 核实的会话。保留其他会话的游标、待确认消息和当前选择。
+  addThread(item: Conversation) {
+    if (!this.threads || !this.online || this.closed.aborted) throw new Error()
+    const existing = this.threads.find(t => t.id === item.id || t.peer.id === item.peer.id)
+    if (existing) {
+      if (existing.id !== item.id || existing.peer.id !== item.peer.id) throw new Error()
+      return
+    }
+    this.positions.set(item.id, { cursor: 0, covered: item.latestId ?? 0 })
+    this.threads = [...this.threads, item]
+    for (const listener of this.listeners) listener(this.threads)
+  }
+
+  updatePeer(peer: Account) {
+    if (!this.threads) return
+    this.threads = this.threads.map(thread => {
+      if (thread.peer.id !== peer.id) return thread
+      if (peer.relation !== 'inactive') return { ...thread, peer }
+      const messages = thread.messages.map((message): Message => {
+        if (!('state' in message) || message.state !== 'sending') return message
+        window.clearTimeout(this.timers.get(message.id))
+        this.timers.delete(message.id)
+        return { ...message, state: 'failed' }
+      })
+      return { ...thread, peer, messages }
+    })
+    // 资料页可能还没有会话，也需要刷新联系人。
+    for (const listener of this.listeners) listener(this.threads)
   }
 
   private publish(thread: Conversation, changes: Partial<Conversation>) {
@@ -175,7 +211,8 @@ export class TextChat implements Messaging {
 
   send(threadId: number, text: string) {
     const thread = this.find(threadId)
-    if (!this.online || !thread || this.closed.aborted || !text.trim() || textProblem(text)) return false
+    if (!this.online || !thread || !canMessage(thread.peer) || this.closed.aborted ||
+        !text.trim() || textProblem(text)) return false
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('')
     this.transmit(thread, id, text)
@@ -185,7 +222,8 @@ export class TextChat implements Messaging {
   retry(threadId: number, id: string) {
     const thread = this.find(threadId)
     const message = thread?.messages.find(m => m.id === id)
-    if (!this.online || !thread || !message || !('state' in message) || message.state === 'sending') return
+    if (!this.online || !thread || !canMessage(thread.peer) || !message ||
+        !('state' in message) || message.state === 'sending') return
     this.transmit(thread, id, message.text)
   }
 
@@ -214,6 +252,12 @@ export class TextChat implements Messaging {
 
   receive(id: 1018 | 1019, body: Body) {
     const mine = id === 1018
+    if (mine && this.online && body.error === 1017 && body.fromuid === this.uid &&
+        body.chat_datas === undefined && typeof body.thread_id === 'number') {
+      const thread = this.find(body.thread_id)
+      if (thread && thread.peer.id === body.touid) this.onInactive?.(thread.peer.id)
+      return
+    }
     // 旧版错误应答可能只有 error，无法关联具体消息，保留各自的超时计时器。
     if (this.closed.aborted || body.error !== 0 || !Array.isArray(body.chat_datas) ||
         (mine ? body.fromuid : body.touid) !== this.uid) return
@@ -222,7 +266,7 @@ export class TextChat implements Messaging {
       return
     }
     const thread = this.threads.find(t => t.id === body.thread_id)
-    if (!thread || thread.peer.id !== (mine ? body.touid : body.fromuid)) return
+    if (thread && thread.peer.id !== (mine ? body.touid : body.fromuid)) return
 
     const entries: Entry[] = []
     for (const row of body.chat_datas) {
@@ -230,7 +274,12 @@ export class TextChat implements Messaging {
       const entry = liveEntry(row, mine)
       if (entry) entries.push(entry)
     }
-    this.merge(thread, entries, mine ? 'ack' : 'push')
+    if (thread) this.merge(thread, entries, mine ? 'ack' : 'push')
+    else if (!mine && entries.length && typeof body.thread_id === 'number' &&
+             Number.isSafeInteger(body.thread_id) && body.thread_id > 0 &&
+             typeof body.fromuid === 'number' && !this.threads.some(t => t.peer.id === body.fromuid)) {
+      this.onUnknown?.(body.thread_id, body.fromuid, body)
+    }
   }
 
   private merge(thread: Conversation, entries: Entry[], source: 'ack' | 'push' | 'history',

@@ -7,6 +7,8 @@ export interface Account {
   id: number
   name: string
   handle?: string
+  remark?: string
+  relation?: 'checking' | 'active' | 'inactive' | 'error'
 }
 
 // 确认前以客户端 unique_id 标识，确认后统一使用服务端 message_id。
@@ -44,6 +46,8 @@ export interface Messaging {
 }
 
 export interface Session {
+  refreshFriend?(friendId: number): Promise<boolean>
+  openChat?(friendId: number): Promise<number>
   account: Account
   contacts: readonly Account[]
   demo?: boolean

@@ -11,10 +11,11 @@ type Pending = {
   reject: () => void
 }
 
-// 旧协议没有请求序号。登录和会话分页串行进行，超时后关闭整条连接，避免迟到的响应串入新请求。
+// 旧协议没有请求序号。查询与建聊共用一个队列，超时关闭连接并拒绝该连接上排队的请求。
 export class Channel {
   private readonly lifetime = new AbortController()
   private pending?: Pending
+  private tail?: Promise<Body>
   private heartbeat?: number
   private deadline?: number
   permanent = false
@@ -73,6 +74,15 @@ export class Channel {
   }
 
   request(id: number, body: Body): Promise<Body> {
+    const run = () => this.exchange(id, body)
+    const reply = this.tail ? this.tail.then(run) : run()
+    this.tail = reply
+    const clear = () => { if (this.tail === reply) this.tail = undefined }
+    reply.then(clear, clear)
+    return reply
+  }
+
+  private exchange(id: number, body: Body): Promise<Body> {
     return new Promise((resolve, reject) => {
       if (this.closed.aborted || this.pending) return reject(new Error())
       const timer = window.setTimeout(() => this.close(), 15000)
