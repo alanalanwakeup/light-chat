@@ -57,7 +57,7 @@ def backend(bin_dir, db, name, config, ready, output, instance=None):
     try:
         if not started.wait(15) or proc.poll() is not None:
             raise RuntimeError(f"{name} 启动失败")
-        yield
+        yield proc
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -160,8 +160,11 @@ def verify_services(db, bin_dir, log, options):
     output = []
     sensitive = [*keys.values(), marker]
     with ExitStack() as stack:
+        processes = []
+
         def start(name, config, ready, instance=None):
-            stack.enter_context(backend(bin_dir, db, name, config, ready, output, instance))
+            proc = stack.enter_context(backend(bin_dir, db, name, config, ready, output, instance))
+            processes.append(proc)
 
         start("StatusServer", status + redis + node_list(nodes), b"StatusServer ready")
         gate_config = status + mysql + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
@@ -174,11 +177,11 @@ def verify_services(db, bin_dir, log, options):
             probe.listen()
             probe.settimeout(8)
             routes["probe"] = probe.getsockname()[1]
-        if action == "browser":
+        if action in ("browser", "serve"):
             if "ports" in options:
                 entry, preview = options["ports"]
             origin = f"http://{HOST}:{entry}"
-        if action in ("websocket", "browser", "cluster"):
+        if action in ("websocket", "browser", "cluster", "serve"):
             gate_config += f"[WebSocket]\nOrigin={origin}\n" + node_list(routes)
         start("GateServer", gate_config, b"Gate Server listen")
         if action == "auth":
@@ -205,7 +208,9 @@ def verify_services(db, bin_dir, log, options):
                 return reply["ws_path"], login
             return login
 
-        if action == "browser":
+        if action == "serve":
+            serve_preview(db, gate, origin, preview, options["work"], processes)
+        elif action == "browser":
             verify_browser(db, gate, origin, preview, options["work"], check, sensitive,
                            options["check_idle"], two_nodes)
         elif action == "cluster":
@@ -220,6 +225,9 @@ def verify_services(db, bin_dir, log, options):
         check("两个节点退出后都已注销计数", db.redis("HLEN logincount") == ["0"])
     check("所有服务正常退出且输出无口令、令牌及正文",
           all(value.encode() not in b"".join(output) for value in sensitive))
+    if action == "serve":
+        log("前端和后端服务已停止")
+        return
     suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket",
              "browser": "浏览器", "cluster": "双节点"}[action]
     log(f"{suite}集成检查通过 {passed} 项")

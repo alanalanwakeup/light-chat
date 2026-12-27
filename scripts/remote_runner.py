@@ -179,7 +179,7 @@ def build_and_test(root, out, options, log, hashes):
         return CONFIGURE_FAILED
     if stage("编译", ["cmake", "--build", str(out), "--parallel", "2"], log):
         return BUILD_FAILED
-    if options["action"] == "browser":
+    if options["action"] in ("browser", "serve"):
         return check_web(root, out, hashes, log, options)
     if options["action"] == "build":
         return 0

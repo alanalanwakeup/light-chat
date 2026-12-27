@@ -1,10 +1,12 @@
-"""从本机同步源码、构建、运行 CTest、Vitest 或查看某次运行的日志。"""
+"""同步源码，在远端构建、联调、运行回归或查看日志。"""
 
 import argparse
+import os
 from pathlib import Path
 import socket
 import subprocess
 import sys
+import threading
 
 import sync_receiver
 import sync_source
@@ -35,6 +37,9 @@ def parse_args(argv):
             command.add_argument("--check-idle", action="store_true",
                                  help="另等 62 秒，检查网关空闲后的首次握手")
 
+    serve = commands.add_parser("serve", help="在本机回环地址打开双节点测试环境，回车停止")
+    serve.set_defaults(config="Release", two_nodes=True)
+    serve.add_argument("--fresh", action="store_true", help="另建空的 Release 构建目录")
     verify = commands.add_parser("verify", help="全新 Release 构建，串行验收存储、协议和浏览器")
     verify.set_defaults(config="Release", fresh=True)
 
@@ -61,9 +66,11 @@ def invoke(ssh, options, hashes):
     code = runner_source()
     action = options["action"]
     suites = ("protocol", "websocket", "cluster", "browser")
-    if action in (*suites, "auth", "verify"):
+    if action in (*suites, "auth", "verify", "serve"):
         for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
+    if action == "serve":
+        code += Path(__file__).with_name("serve_preview.py").read_text(encoding="utf-8") + "\n"
     if action in ("browser", "verify"):
         script = Path(__file__).with_name("browser_checks.mjs").read_text(encoding="utf-8")
         code += f"BROWSER_CHECKS = {script!r}\n"
@@ -73,8 +80,66 @@ def invoke(ssh, options, hashes):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
     code += f"raise SystemExit(remote_main(sys.modules[__name__], {options!r}, {hashes!r}))\n"
     sys.stdout.flush()
+    if action == "serve":
+        return run_foreground(ssh, code.encode())
     result = subprocess.run([*ssh, "python3 -IB -"], input=code.encode())
     return result.returncode
+
+
+def serve_input(line, interactive):
+    if not line:
+        return b""
+    if interactive and line in ("7", "8"):
+        return line.encode()
+    return None
+
+
+def run_foreground(ssh, code):
+    # 只执行指定长度的脚本，标准输入余下的字节用作控制信号。关闭管道即停止。
+    command = f"python3 -IB -c 'import sys; exec(sys.stdin.buffer.read({len(code)}))'"
+    interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    with subprocess.Popen([*ssh, command], stdin=subprocess.PIPE) as process:
+        process.stdin.write(code)
+        process.stdin.flush()
+
+        def relay():
+            try:
+                while True:
+                    # 直接读取文件描述符，远端提前退出时不阻塞解释器关闭。
+                    line = os.read(sys.stdin.fileno(), 4096).decode(errors="replace").strip()
+                    signal = serve_input(line, interactive)
+                    if signal is None:
+                        continue
+                    if not signal:
+                        break
+                    process.stdin.write(signal)
+                    process.stdin.flush()
+            except (OSError, ValueError):
+                pass
+            finally:
+                process.stdin.close()
+
+        threading.Thread(target=relay, daemon=True).start()
+        try:
+            return process.wait()
+        except KeyboardInterrupt:
+            process.stdin.close()
+            return process.wait()
+
+
+def serve_tunnel(ssh):
+    probe = ("python3 -IB -c 'import socket; s=socket.socket(); "
+             's.bind(("127.0.0.1",0)); print(s.getsockname()[1])\'')
+    preview = int(subprocess.check_output([*ssh, probe]))
+    if not 1024 <= preview <= 65535:
+        raise ValueError("预览端口无效")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        local = sock.getsockname()[1]
+    command = ssh.copy()
+    command[command.index("ClearAllForwardings=yes")] = "ExitOnForwardFailure=yes"
+    command[1:1] = ["-L", f"127.0.0.1:{local}:127.0.0.1:{preview}"]
+    return command, (local, preview)
 
 
 def browser_tunnel(ssh):
@@ -104,6 +169,8 @@ def main(argv):
             ssh, hashes = sync_source.run(dry_run=False)
         if args.action == "verify" or (args.action == "browser" and args.tunnel):
             ssh, args.ports = browser_tunnel(ssh)
+        if args.action == "serve":
+            ssh, args.ports = serve_tunnel(ssh)
         code = invoke(ssh, vars(args), hashes)
         if code == 255:
             print("SSH 连接失败或中断", file=sys.stderr)
