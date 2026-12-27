@@ -346,7 +346,7 @@ std::shared_ptr<PageResult> MysqlDao::LoadChatMsg(int thread_id, int last_messag
 
 		// SQL：多取一条，用于判断是否还有更多
 		const std::string sql = R"(
-        SELECT message_id, thread_id, sender_id, recv_id, content,
+        SELECT message_id, thread_id, sender_id, recv_id, COALESCE(unique_id, '') AS client_id, content,
                created_at, updated_at, status
         FROM chat_message
         WHERE thread_id = ?
@@ -372,6 +372,7 @@ std::shared_ptr<PageResult> MysqlDao::LoadChatMsg(int thread_id, int last_messag
 			msg.thread_id = rs->getUInt64("thread_id");
 			msg.sender_id = rs->getUInt64("sender_id");
 			msg.recv_id = rs->getUInt64("recv_id");
+			msg.unique_id = rs->getString("client_id");
 			msg.content = rs->getString("content");
 			msg.chat_time = rs->getString("created_at");
 			msg.status = rs->getInt("status");

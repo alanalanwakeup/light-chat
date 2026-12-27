@@ -130,7 +130,12 @@ def verify_protocol(db, connect, ticket, check, sensitive, log):
         return messages
 
     left, right = history(a, 7), history(b, 8)
-    check("双方全部历史一致且匹配数据库", left == right and
+    check("仅发送方历史附带客户端标识，保留旧版数字零",
+          all(m["unique_id"] == 0 and m.get("client_id") == (item[3] if item[1] == uid else None)
+              for uid, batch in ((7, left), (8, right)) for m, item in zip(batch, expected)))
+    check("双方全部历史一致且匹配数据库",
+          [{k: v for k, v in m.items() if k != "client_id"} for m in left]
+          == [{k: v for k, v in m.items() if k != "client_id"} for m in right] and
           [(m["msg_id"], m["sender"], m["msg_content"], m["chat_time"], m["status"], m["thread_id"])
            for m in left] == [(mid, uid, text, stamp, status, 9)
                               for mid, uid, _, _, text, stamp, status in expected])

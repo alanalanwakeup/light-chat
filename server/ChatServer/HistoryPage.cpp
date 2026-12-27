@@ -25,6 +25,8 @@ std::string EncodeHistory(int thread, int uid, const PageResult* page) {
         row["msg_id"] = chat.message_id;
         row["thread_id"] = chat.thread_id;
         row["unique_id"] = 0;
+        // 旧客户端仍读取数字 0。仅向发送方补充原请求标识，供迟到的 ACK 和历史合并。
+        if (chat.sender_id == uid && !chat.unique_id.empty()) row["client_id"] = chat.unique_id;
         row["msg_content"] = chat.content;
         row["chat_time"] = chat.chat_time;
         row["status"] = chat.status;
