@@ -26,8 +26,7 @@ private:
 	http::response<http::dynamic_body> _response;
 
 	// The timer for putting a deadline on connection processing.
-	net::steady_timer deadline_{
-		_socket.get_executor(), std::chrono::seconds(60) };
+	net::steady_timer deadline_{_socket.get_executor()};
 
 	std::string _get_url;
 	std::unordered_map<std::string, std::string> _get_params;

@@ -7,12 +7,13 @@ HttpConnection::HttpConnection(boost::asio::io_context& ioc)
 //开启监听该链接的数据接受请求
 void HttpConnection::Start()
 {
+	CheckDeadline();
 	auto self = shared_from_this();
 	http::async_read(_socket, _buffer, _request, [self](beast::error_code ec,
 		std::size_t bytes_transferred) {
 			try {
 				if (ec) {
-					std::cout << "http read err is " << ec.message() << std::endl;
+					self->deadline_.cancel();
 					return;
 				}
 
@@ -20,7 +21,6 @@ void HttpConnection::Start()
 
 				boost::ignore_unused(bytes_transferred);
 				self->HandleReq();
-				self->CheckDeadline();
 			}
 			catch (std::exception& exp) {
 				std::cout << "Operation failed" << std::endl;
@@ -175,6 +175,8 @@ void HttpConnection::HandleReq() {
 void HttpConnection::CheckDeadline() {
 	auto self = shared_from_this();
 
+	// HttpConnection 在 async_accept 前就已创建，等待连接的时间不计入握手时限。
+	deadline_.expires_after(std::chrono::seconds(60));
 	deadline_.async_wait(
 		[self](beast::error_code ec)
 		{
