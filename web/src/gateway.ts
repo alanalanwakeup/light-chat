@@ -200,12 +200,27 @@ class OnlineSession implements Session {
       this.account = info.account
       this.contacts = info.contacts
       this.attempt = 0
-      this.messaging.initialize(items)
+      this.initializeThreads(channel, items)
       this.setConnected(true)
     } catch {
       // 传输中断由 watch 处理。仍在线时的鉴权拒绝或异常数据不能自动重试。
       if (!channel.closed.aborted) this.close()
     }
+  }
+
+  private initializeThreads(channel: Channel, items: Conversation[]) {
+    this.messaging.initialize(items)
+    channel.listenForApprovals(body => {
+      if (channel.closed.aborted || body.touid !== this.uid) return
+      try {
+        const id = positive(body.fromuid)
+        if (id === this.uid || id > 2147483647) return
+        this.acceptFriend(body, this.uid, id)
+      } catch {
+        // 忽略错投、损坏或与会话成员冲突的通知，不影响在途请求。
+      }
+    })
+    return this.messaging.current!
   }
 
   conversations() {
@@ -215,7 +230,7 @@ class OnlineSession implements Session {
     // React 严格模式可能在上次加载完成前重新订阅。
     this.loading ??= loadThreads(channel, this.uid, this.contacts).then(items => {
       if (channel.closed.aborted) throw new Error()
-      return this.messaging.initialize(items)
+      return this.initializeThreads(channel, items)
     }).finally(() => { this.loading = undefined })
     return this.loading
   }

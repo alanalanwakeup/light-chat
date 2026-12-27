@@ -11,7 +11,7 @@ type Pending = {
   reject: () => void
 }
 
-// 旧协议没有请求序号。查询、建聊、好友申请与修改备注共用一个队列，超时关闭连接并拒绝该连接上排队的请求。
+// 旧协议没有请求序号。查询、建聊、好友申请、审批与修改备注共用一个队列，超时关闭连接并拒绝该连接上排队的请求。
 export class Channel {
   private readonly lifetime = new AbortController()
   private pending?: Pending
@@ -22,6 +22,9 @@ export class Channel {
   readonly closed = this.lifetime.signal
   // 跨节点通知可能在服务端绑定会话之后、1006 之前到达。
   private earlyRequests: Body[] = []
+  // 1015 需要会话快照，避免 1026 覆盖刚收到的私聊。
+  private earlyApprovals: Body[] = []
+  private onApproval = (body: Body) => { this.earlyApprovals.push(body) }
   private onFriendRequest = (body: Body) => { this.earlyRequests.push(body) }
   onText?: (id: 1018 | 1019, body: Body) => void
 
@@ -32,6 +35,7 @@ export class Channel {
         const { id, body } = object(JSON.parse(event.data))
         if (this.closed.aborted) return
         if (id === 1011) return this.onFriendRequest(object(body))
+        if (id === 1015) return this.onApproval(object(body))
         if (id === 1018 || id === 1019) return this.onText?.(id, object(body))
         if (id === 1024 && this.deadline !== undefined) {
           if (object(body).error !== 0) return this.close()
@@ -51,6 +55,12 @@ export class Channel {
     this.onFriendRequest = receive
     for (const body of this.earlyRequests) receive(body)
     this.earlyRequests = []
+  }
+
+  listenForApprovals(receive: (body: Body) => void) {
+    this.onApproval = receive
+    for (const body of this.earlyApprovals) receive(body)
+    this.earlyApprovals = []
   }
 
   // 1024 独立分发，等待历史或已读应答时也能检测连接。
@@ -76,6 +86,8 @@ export class Channel {
     this.onText = undefined
     this.onFriendRequest = () => {}
     this.earlyRequests = []
+    this.onApproval = () => {}
+    this.earlyApprovals = []
     const socket = this.socket
     socket.onopen = socket.onerror = socket.onclose = socket.onmessage = null
     socket.close()
