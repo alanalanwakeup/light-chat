@@ -119,31 +119,6 @@ std::string RedisMgr::HGet(const std::string &key, const std::string &hkey)
 	return value;
 }
 
-bool RedisMgr::HIncrBy(const std::string& key, const std::string& hkey, long long increment, long long& value)
-{
-	auto connect = _con_pool->getConnection();
-	if (connect == nullptr) {
-		return false;
-	}
-
-	auto increment_str = std::to_string(increment);
-	redisReply* reply = (redisReply*)redisCommand(connect, "HINCRBY %s %s %s", key.c_str(), hkey.c_str(), increment_str.c_str());
-	if (reply == nullptr) {
-		std::cerr << "HINCRBY command failed" << std::endl;
-		_con_pool->returnConnection(connect);
-		return false;
-	}
-
-	bool success = false;
-	if (reply->type == REDIS_REPLY_INTEGER) {
-		value = reply->integer;
-		success = true;
-	}
-
-	freeReplyObject(reply);
-	_con_pool->returnConnection(connect);
-	return success;
-}
 bool RedisMgr::HDel(const std::string& key, const std::string& field)
 {
 	auto connect = _con_pool->getConnection();
@@ -225,30 +200,6 @@ bool RedisMgr::releaseLock(const std::string& lockName,
 	return DistLock::Inst().releaseLock(connect, lockName, identifier);
 }
 
-void RedisMgr::DecreaseCount(std::string server_name)
-{
-	auto lock_key = LOCK_COUNT;
-	auto identifier = RedisMgr::GetInstance()->acquireLock(lock_key, LOCK_TIME_OUT, ACQUIRE_TIME_OUT);
-	Defer defer2([this, identifier, lock_key]() {
-		RedisMgr::GetInstance()->releaseLock(lock_key, identifier);
-		});
-	if (identifier.empty()) {
-		return;
-	}
-
-	auto rd_res = RedisMgr::GetInstance()->HGet(LOGIN_COUNT, server_name);
-	if (rd_res.empty()) {
-		return;
-	}
-
-	long long count = 0;
-	if (!RedisMgr::GetInstance()->HIncrBy(LOGIN_COUNT, server_name, -1, count)) {
-		return;
-	}
-	if (count < 0) {
-		RedisMgr::GetInstance()->HSet(LOGIN_COUNT, server_name, "0");
-	}
-}
 void RedisMgr::InitCount(std::string server_name) {
 	auto lock_key = LOCK_COUNT;
 	auto identifier = RedisMgr::GetInstance()->acquireLock(lock_key, LOCK_TIME_OUT, ACQUIRE_TIME_OUT);

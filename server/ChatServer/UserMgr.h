@@ -11,6 +11,7 @@ class UserMgr: public Singleton<UserMgr>
 public:
 	~UserMgr();
 	std::shared_ptr<CSession> GetSession(int uid);
+	std::size_t SessionCount();
 	void SetUserSession(int uid, std::shared_ptr<CSession> session);
 	void RmvUserSession(int uid, std::string session_id);
 private:

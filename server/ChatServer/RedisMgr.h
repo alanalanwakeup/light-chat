@@ -13,7 +13,6 @@ public:
 	bool Set(const std::string &key, const std::string &value);
 	bool HSet(const std::string &key, const std::string  &hkey, const std::string &value);
 	std::string HGet(const std::string &key, const std::string &hkey);
-	bool HIncrBy(const std::string& key, const std::string& hkey, long long increment, long long& value);
 	bool HDel(const std::string& key, const std::string& field);
 	bool Del(const std::string &key);
 	void Close() {
@@ -26,7 +25,6 @@ public:
 	bool releaseLock(const std::string& lockName,
 		const std::string& identifier);
 
-	void DecreaseCount(std::string server_name);
 	void InitCount(std::string server_name);
 	void DelCount(std::string server_name);
 private:

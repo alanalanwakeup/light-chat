@@ -1,6 +1,7 @@
 #pragma once
 #include <boost/asio.hpp>
 #include "CSession.h"
+#include "LoginCount.h"
 #include <memory.h>
 #include <map>
 #include <mutex>
@@ -23,6 +24,7 @@ public:
 private:
 	void HandleAccept(shared_ptr<CSession>, const boost::system::error_code & error);
 	void StartAccept();
+	void UpdateLoginCount(lightchat::LoginCountUpdate update);
 	boost::asio::io_context &_io_context;
 	unsigned short _port;
 	tcp::acceptor _acceptor;
