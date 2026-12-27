@@ -116,6 +116,36 @@ class TestNodeConfigs(unittest.TestCase):
             self.assertNotEqual(config[peer]["RPCSocket"], config["SelfServer"]["RPCSocket"])
 
 
+class TestRelease(unittest.TestCase):
+    @patch("remote.browser_tunnel", return_value=(["tunnel"], (43120, 43121)))
+    @patch("remote.invoke", return_value=7)
+    @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
+    def test_verify_uses_one_snapshot_and_fresh_release(self, sync, invoke, tunnel):
+        self.assertEqual(remote.main(["verify"]), 7)
+        sync.assert_called_once_with(dry_run=False)
+        tunnel.assert_called_once_with(["ssh"])
+        invoke.assert_called_once_with(["tunnel"], {
+            "action": "verify", "config": "Release", "fresh": True, "ports": (43120, 43121),
+        }, {"x": "hash"})
+
+    @patch("remote_runner.run_integration", create=True, return_value=0)
+    def test_suite_order_and_browser_routes(self, run):
+        runner.verify_suites("root", "bin", Mock(), "web", (43120, 43121))
+        options = [call.args[3] for call in run.call_args_list]
+        self.assertEqual([opts["action"] for opts in options], [
+            "storage", "auth", "protocol", "websocket", "cluster", "browser", "browser", "browser"])
+        self.assertTrue(options[3]["check_idle"])
+        self.assertEqual([opts["two_nodes"] for opts in options[5:]], [False, True, True])
+        self.assertTrue(all("ports" not in opts for opts in options[:-1]))
+        self.assertEqual(options[-1]["ports"], (43120, 43121))
+        self.assertTrue(options[-1]["check_idle"])
+
+    @patch("remote_runner.run_integration", create=True, side_effect=[0, 5])
+    def test_stops_at_first_failed_suite(self, run):
+        self.assertEqual(runner.verify_suites("root", "bin", Mock(), "web", (1, 2)), 5)
+        self.assertEqual(run.call_count, 2)
+
+
 class TestClient(unittest.TestCase):
     @patch("remote.socket.socket")
     @patch("remote.subprocess.check_output", return_value=b"43120 43121\n")
@@ -185,19 +215,19 @@ class TestClient(unittest.TestCase):
 
     @patch("remote.subprocess.run", return_value=Mock(returncode=0))
     def test_only_integrations_send_storage_helpers(self, run):
-        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser", "cluster"):
+        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser", "cluster", "verify"):
             with self.subTest(action=action):
                 remote.invoke(["ssh"], {"action": action}, {})
                 program = run.call_args.kwargs["input"]
                 compile(program, "<remote>", "exec")
-                integration = action in ("auth", "protocol", "websocket", "browser", "cluster")
+                integration = action in ("auth", "protocol", "websocket", "browser", "cluster", "verify")
                 for helper in (b"class Storage:", b"def verify_storage(", b"def run_integration("):
                     self.assertEqual(helper in program, integration)
-                self.assertEqual(b"def verify_protocol(" in program, action == "protocol")
-                self.assertEqual(b"def verify_websocket(" in program, action == "websocket")
-                self.assertEqual(b"def verify_cluster(" in program, action == "cluster")
-                self.assertEqual(b"def verify_browser(" in program, action == "browser")
-                self.assertEqual(b"chromium.launch(" in program, action == "browser")
+                self.assertEqual(b"def verify_protocol(" in program, action in ("protocol", "verify"))
+                self.assertEqual(b"def verify_websocket(" in program, action in ("websocket", "verify"))
+                self.assertEqual(b"def verify_cluster(" in program, action in ("cluster", "verify"))
+                self.assertEqual(b"def verify_browser(" in program, action in ("browser", "verify"))
+                self.assertEqual(b"chromium.launch(" in program, action in ("browser", "verify"))
 
     @patch("remote.invoke")
     @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
