@@ -88,6 +88,9 @@ void LogicSystem::RegisterCallBacks() {
 	_fun_callbacks[ID_SEARCH_USER_REQ] = std::bind(&LogicSystem::SearchUser, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
+	_fun_callbacks[ID_ADD_FRIEND_REQ] = std::bind(&LogicSystem::ApplyFriend, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+
 	_fun_callbacks[ID_TEXT_CHAT_MSG_REQ] = std::bind(&LogicSystem::DealChatTextMsg, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
@@ -157,7 +160,6 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json
 			obj["lightchat_id"] = apply->_lightchat_id;
 			obj["sex"] = apply->_sex;
 			obj["desc"] = apply->_desc;
-			obj["request_remark"] = apply->_request_remark;
 			obj["status"] = apply->_status;
 			rtvalue["apply_list"].append(obj);
 		}
@@ -502,9 +504,20 @@ void LogicSystem::SearchUser(std::shared_ptr<CSession> session, int uid, const J
 	session->Send(response.toStyledString(), ID_SEARCH_USER_RSP);
 }
 
+void LogicSystem::ApplyFriend(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	const auto target = root["touid"].asInt();
+	const auto message = lightchat::FriendText(root["applyname"].asString());
+	const auto remark = lightchat::FriendText(root["remark"].asString());
+	const auto error = message.empty() || remark.empty() ? UidInvalid :
+		MysqlMgr::GetInstance()->ApplyFriend(uid, target, message, remark);
+	Json::Value response;
+	response["error"] = error;
+	session->Send(response.toStyledString(), ID_ADD_FRIEND_RSP);
+}
+
 void LogicSystem::UpdateFriendRemark(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
 	const auto friend_id = root["friend_id"].asInt();
-	const auto remark = lightchat::FriendRemark(root["remark"].asString());
+	const auto remark = lightchat::FriendText(root["remark"].asString());
 	const auto error = remark.empty() ? UidInvalid :
 		MysqlMgr::GetInstance()->UpdateFriendRemark(uid, friend_id, remark);
 	Json::Value response;

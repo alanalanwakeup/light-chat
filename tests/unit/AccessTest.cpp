@@ -104,6 +104,18 @@ TEST(Access, SearchUsesBoundSessionAndStringTarget) {
     EXPECT_EQ(UidInvalid, Check(7, 1007, R"({"uid":"000000000000000000008"})"));
 }
 
+TEST(Access, ApplicationUsesBoundIdentityAndDistinctTarget) {
+    const auto* valid = R"({"uid":10,"touid":8,"applyname":"我是 Ten","remark":"八号"})";
+    EXPECT_EQ(Success, Check(10, 1009, valid));
+    EXPECT_EQ(UidInvalid, Check(0, 1009, valid));
+    EXPECT_EQ(UidInvalid, Check(7, 1009, valid));
+    EXPECT_EQ(UidInvalid, Check(8, 1009, R"({"uid":8,"touid":8,"applyname":"a","remark":"b"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1009, R"({"uid":7,"touid":"8","applyname":"a","remark":"b"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1009, R"({"uid":7,"touid":0,"applyname":"a","remark":"b"})"));
+    EXPECT_EQ(Error_Json, Check(7, 1009, R"({"uid":7,"touid":8,"remark":"b"})"));
+    EXPECT_EQ(Error_Json, Check(7, 1009, R"({"uid":7,"touid":8,"applyname":"a","remark":[]})"));
+}
+
 TEST(Access, RemarkRequiresBoundUserAndDistinctFriend) {
     EXPECT_EQ(Success, Check(7, 1041, R"({"uid":7,"friend_id":8,"remark":"同桌"})"));
     EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"uid":8,"friend_id":7,"remark":"同桌"})"));
@@ -116,18 +128,18 @@ TEST(Access, RemarkRequiresBoundUserAndDistinctFriend) {
 }
 
 TEST(Remark, TrimsUnicodeSpacesAndCountsUtf8Bytes) {
-    EXPECT_EQ("同桌 🌙", FriendRemark("　同桌 🌙 \t"));
+    EXPECT_EQ("同桌 🌙", FriendText("　同桌 🌙 \t"));
     std::string limit;
     for (int i = 0; i < 85; ++i) limit += "好";
-    EXPECT_EQ(limit, FriendRemark(" " + limit + "　"));
-    EXPECT_TRUE(FriendRemark(limit + "a").empty());
+    EXPECT_EQ(limit, FriendText(" " + limit + "　"));
+    EXPECT_TRUE(FriendText(limit + "a").empty());
 }
 
 TEST(Remark, RejectsBlankMultilineAndInvalidUtf8) {
     for (const auto* value : {"", "\t　 \n", "A\nB", "A\rB", "\xc0\xaf", "\xf0\x9f"}) {
-        EXPECT_TRUE(FriendRemark(value).empty());
+        EXPECT_TRUE(FriendText(value).empty());
     }
-    EXPECT_TRUE(FriendRemark(std::string("a\0b", 3)).empty());
+    EXPECT_TRUE(FriendText(std::string("a\0b", 3)).empty());
 }
 
 TEST(Access, RejectsNonIntegerIdsAndInvalidCursors) {

@@ -91,6 +91,58 @@ ErrorCodes MysqlDao::SearchUser(int self_id, const std::string& key, SearchResul
 	}
 }
 
+ErrorCodes MysqlDao::ApplyFriend(int from, int to, const std::string& message, const std::string& remark) {
+	auto con = pool_->getConnection();
+	if (!con) return ProfileUpdateFailed;
+	// 归还连接时 MySqlPool 会回滚未提交的事务并恢复自动提交。
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		con->setAutoCommit(false);
+		// 旧数据允许多条同方向记录。即使还没有申请，也能按固定顺序锁住双方。
+		std::unique_ptr<sql::PreparedStatement> users(con->prepareStatement(
+			"SELECT uid FROM user WHERE uid IN (?, ?) ORDER BY uid FOR UPDATE"));
+		users->setInt(1, std::min(from, to));
+		users->setInt(2, std::max(from, to));
+		std::unique_ptr<sql::ResultSet> pair(users->executeQuery());
+		if (!pair->next() || !pair->next()) return UidInvalid;
+
+		std::unique_ptr<sql::PreparedStatement> friends(con->prepareStatement(
+			"SELECT 1 FROM friend a JOIN friend b "
+			"ON a.self_id=b.friend_id AND a.friend_id=b.self_id "
+			"WHERE a.self_id=? AND a.friend_id=? AND a.status=1 AND b.status=1 FOR UPDATE"));
+		friends->setInt(1, from);
+		friends->setInt(2, to);
+		std::unique_ptr<sql::ResultSet> active(friends->executeQuery());
+		if (active->next()) return FriendRelationInvalid;
+
+		std::unique_ptr<sql::PreparedStatement> latest(con->prepareStatement(
+			"SELECT id, status FROM friend_apply WHERE to_uid=? AND from_uid=? "
+			"ORDER BY id DESC LIMIT 1 FOR UPDATE"));
+		latest->setInt(1, to);
+		latest->setInt(2, from);
+		std::unique_ptr<sql::ResultSet> row(latest->executeQuery());
+		const bool pending = row->next() && row->getInt("status") == 0;
+		std::unique_ptr<sql::PreparedStatement> write(con->prepareStatement(pending
+			? "UPDATE friend_apply SET descs=?, request_remark=? WHERE id=?"
+			: "INSERT INTO friend_apply (descs, request_remark, from_uid, to_uid) VALUES (?,?,?,?)"));
+		write->setString(1, message);
+		write->setString(2, remark);
+		if (pending) {
+			write->setInt64(3, row->getInt64("id"));
+		} else {
+			write->setInt(3, from);
+			write->setInt(4, to);
+		}
+		// 待处理记录已锁定。同值重试时零行变化也视为成功。
+		write->executeUpdate();
+		con->commit();
+		return Success;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return ProfileUpdateFailed;
+	}
+}
+
 bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit) {
 	auto con = pool_->getConnection();
 	if (con == nullptr) {
@@ -104,12 +156,16 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 	try {
 		// 准备SQL语句, 根据起始id和限制条数返回列表
 
-		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement("select apply.from_uid, apply.descs, apply.request_remark, case when fr.self_id is null then apply.status else 1 end as status, user.name, "
+		// 单向保留的联系人仍可收到重新申请，只有双向好友才视为已通过。
+		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(
+			"select apply.from_uid, apply.descs, user.name, "
+			"case when peer.self_id is null then apply.status else 1 end as status, "
 			"user.lightchat_id, user.sex, user.icon from friend_apply as apply "
 			"join (select from_uid, max(id) as max_id from friend_apply where to_uid = ? and id > ? group by from_uid) latest "
 			"on apply.from_uid = latest.from_uid and apply.id = latest.max_id "
 			"join user on apply.from_uid = user.uid "
-			"left join friend as fr on fr.self_id = apply.to_uid and fr.friend_id = apply.from_uid and fr.status = 1 "
+			"left join friend mine on mine.self_id=apply.to_uid and mine.friend_id=apply.from_uid and mine.status=1 "
+			"left join friend peer on peer.self_id=mine.friend_id and peer.friend_id=mine.self_id and peer.status=1 "
 			"where apply.to_uid = ? order by apply.id ASC LIMIT ? "));
 
 		pstmt->setInt(1, touid); // 将uid替换为你要查询的uid
@@ -125,7 +181,7 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 			auto status = res->getInt("status");
 			auto lightchat_id = res->getString("lightchat_id");
 			auto sex = res->getInt("sex");
-			auto apply_ptr = std::make_shared<ApplyInfo>(uid, name, res->getString("descs"), res->getString("icon"), lightchat_id, sex, status, res->getString("request_remark"));
+			auto apply_ptr = std::make_shared<ApplyInfo>(uid, name, res->getString("descs"), res->getString("icon"), lightchat_id, sex, status);
 			applyList.push_back(apply_ptr);
 		}
 		return true;

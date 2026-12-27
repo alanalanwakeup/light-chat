@@ -14,6 +14,7 @@ bool IsRequest(int id) {
     switch (id) {
     case MSG_CHAT_LOGIN:
     case ID_SEARCH_USER_REQ:
+    case ID_ADD_FRIEND_REQ:
     case ID_TEXT_CHAT_MSG_REQ:
     case ID_HEART_BEAT_REQ:
     case ID_LOAD_CHAT_THREAD_REQ:

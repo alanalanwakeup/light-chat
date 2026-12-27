@@ -26,11 +26,9 @@ struct SearchResult {
 
 struct ApplyInfo {
 	ApplyInfo(int uid, std::string name, std::string desc,
-		std::string icon, std::string lightchat_id, int sex, int status,
-		std::string request_remark = "")
+		std::string icon, std::string lightchat_id, int sex, int status)
 		:_uid(uid),_name(name),_desc(desc),
-		_icon(icon),_lightchat_id(lightchat_id),_sex(sex),_status(status),
-		_request_remark(request_remark){}
+		_icon(icon),_lightchat_id(lightchat_id),_sex(sex),_status(status){}
 
 	int _uid;
 	std::string _name;
@@ -39,7 +37,6 @@ struct ApplyInfo {
 	std::string _lightchat_id;
 	int _sex;
 	int _status;
-	std::string _request_remark;
 };
 
 //聊天线程信息

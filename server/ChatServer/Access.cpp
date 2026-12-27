@@ -5,7 +5,7 @@
 
 namespace lightchat {
 
-std::string FriendRemark(const std::string& input) {
+std::string FriendText(const std::string& input) {
     namespace utf = boost::locale::utf;
     // 与浏览器的 trim 对齐，使用解码后的码点判断空白，按原 UTF-8 字节计长。
     const auto space = [](auto ch) {
@@ -77,6 +77,9 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
     if (message != ID_LOAD_CHAT_MSG_REQ && !body.isMember(actor)) return denied;
 
     switch (message) {
+    case ID_ADD_FRIEND_REQ:
+        if (!positive("touid") || body["touid"].asInt() == uid) return UidInvalid;
+        return body["applyname"].isString() && body["remark"].isString() ? Success : Error_Json;
     case ID_HEART_BEAT_REQ:
         return Success;
     case ID_LOAD_CHAT_THREAD_REQ:

@@ -10,6 +10,7 @@ class MysqlMgr: public Singleton<MysqlMgr>
 public:
 	~MysqlMgr();
 	std::shared_ptr<UserInfo> GetUser(int uid);
+	ErrorCodes ApplyFriend(int from, int to, const std::string& message, const std::string& remark);
 	ErrorCodes SearchUser(int self_id, const std::string& key, SearchResult& result);
 	bool GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit=10);
 	bool GetFriendList(int self_id, std::vector<std::shared_ptr<UserInfo> >& user_info);

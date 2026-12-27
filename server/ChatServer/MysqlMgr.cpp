@@ -16,6 +16,10 @@ ErrorCodes MysqlMgr::SearchUser(int self_id, const std::string& key, SearchResul
 	return _dao.SearchUser(self_id, key, result);
 }
 
+ErrorCodes MysqlMgr::ApplyFriend(int from, int to, const std::string& message, const std::string& remark) {
+	return _dao.ApplyFriend(from, to, message, remark);
+}
+
 bool MysqlMgr::GetApplyList(int touid,
 	std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit) {
 
