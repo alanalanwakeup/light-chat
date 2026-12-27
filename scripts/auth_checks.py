@@ -106,7 +106,8 @@ def request(sock, message, body):
     return response(sock, message + 1)
 
 
-def verify_services(db, bin_dir, log, action):
+def verify_services(db, bin_dir, log, options):
+    action = options["action"]
     passed = 0
 
     def check(label, condition):
@@ -145,8 +146,17 @@ def verify_services(db, bin_dir, log, action):
 
         start("StatusServer", status + redis + "[chatservers]\nName=A\n[A]\n" + node,
               b"StatusServer ready")
-        start("GateServer", status + mysql + f"[GateServer]\nHost={HOST}\nPort={gate}\n",
-              b"Gate Server listen")
+        gate_config = status + mysql + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
+        if action == "websocket":
+            # 独立的回环测试端点，便于精确控制 TCP 分段和关闭时机。
+            probe = stack.enter_context(socket.socket())
+            probe.bind((HOST, 0))
+            probe.listen()
+            probe.settimeout(8)
+            origin = f"http://{HOST}:{gate}"
+            gate_config += (f"[WebSocket]\nOrigin={origin}\n[chatservers]\nName=A,Probe\n[A]\n{node}"
+                            f"[Probe]\nName=probe\nHost={HOST}\nPort={probe.getsockname()[1]}\n")
+        start("GateServer", gate_config, b"Gate Server listen")
         if action == "auth":
             email = "seven@example.invalid"
             check("错误 JSON", gateway(gate, b"{") == {"error": 1001})
@@ -164,15 +174,21 @@ def verify_services(db, bin_dir, log, action):
                   and reply.get("port") == str(chat) and reply.get("uid") == uid
                   and reply.get("token") and "pwd" not in reply and "passwd" not in reply)
             sensitive.append(reply["token"])
-            return {"uid": uid, "token": reply["token"]}
+            login = {"uid": uid, "token": reply["token"]}
+            if action == "websocket":
+                check(f"网关返回已配置节点路径 {uid}", reply.get("ws_path") == "/ws/node_a")
+                return reply["ws_path"], login
+            return login
 
         if action == "protocol":
             verify_protocol(db, connect, ticket, check, sensitive, log)
+        elif action == "websocket":
+            verify_websocket(db, gate, origin, probe, ticket, check, sensitive, options["check_idle"])
         else:
             verify_auth(db, connect, ticket, check, gate, marker, sensitive)
     check("三个服务正常退出且输出无口令、令牌及正文",
           all(value.encode() not in b"".join(output) for value in sensitive))
-    suite = "协议" if action == "protocol" else "鉴权"
+    suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket"}[action]
     log(f"{suite}集成检查通过 {passed} 项")
 
 
@@ -230,7 +246,8 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
     """, "lightchat") == ["1", "7\t0", "8\t0"])
 
 
-def run_integration(root, bin_dir, log, action):
+def run_integration(root, bin_dir, log, options):
+    action = options["action"]
     try:
         for path in (bin_dir, root / "deps/mysql8/usr"):
             if path.resolve() != path:
@@ -240,7 +257,7 @@ def run_integration(root, bin_dir, log, action):
             db = Storage(root, Path(directory), credentials())
             with db.running(fresh=True):
                 verify_storage(db, scripts, True, False)
-                verify_services(db, bin_dir, log, action)
+                verify_services(db, bin_dir, log, options)
         return 0
     except RuntimeError as error:
         log(f"集成测试失败 {error}")

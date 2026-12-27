@@ -56,23 +56,32 @@ class TestClient(unittest.TestCase):
     @patch("remote.invoke", return_value=5)
     @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
     def test_integration_propagates_failure(self, sync, invoke):
-        for action in ("auth", "protocol"):
+        for action in ("auth", "protocol", "websocket"):
             with self.subTest(action=action):
                 self.assertEqual(remote.main([action, "--config", "Release"]), 5)
                 sync.assert_called_with(dry_run=False)
-                invoke.assert_called_with(["ssh"], {"action": action, "config": "Release", "fresh": False},
-                                          {"x": "hash"})
+                options = {"action": action, "config": "Release", "fresh": False}
+                if action == "websocket":
+                    options["check_idle"] = False
+                invoke.assert_called_with(["ssh"], options, {"x": "hash"})
+
+    def test_idle_check_requires_websocket(self):
+        self.assertTrue(remote.parse_args(["websocket", "--check-idle"]).check_idle)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            remote.parse_args(["protocol", "--check-idle"])
 
     @patch("remote.subprocess.run", return_value=Mock(returncode=0))
     def test_only_integrations_send_storage_helpers(self, run):
-        for action in ("build", "test", "auth", "protocol", "logs"):
+        for action in ("build", "test", "auth", "protocol", "websocket", "logs"):
             with self.subTest(action=action):
                 remote.invoke(["ssh"], {"action": action}, {})
                 program = run.call_args.kwargs["input"]
                 compile(program, "<remote>", "exec")
                 for helper in (b"class Storage:", b"def verify_storage(", b"def run_integration("):
-                    self.assertEqual(helper in program, action in ("auth", "protocol"))
+                    self.assertEqual(helper in program, action in ("auth", "protocol", "websocket"))
                 self.assertEqual(b"def verify_protocol(" in program, action == "protocol")
+                self.assertEqual(b"def verify_websocket(" in program, action == "websocket")
+
 
     @patch("remote.invoke")
     @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
