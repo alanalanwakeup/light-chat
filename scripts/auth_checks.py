@@ -41,6 +41,8 @@ def chat_config(state, nodes, name):
 def backend(bin_dir, db, name, config, ready, output, instance=None):
     cwd = db.state / (instance or name)
     cwd.mkdir(mode=0o700)
+    if name == "FileServer":
+        (cwd / "avatars").mkdir(mode=0o700)
     (cwd / "config.ini").write_text(config)
     env = dict(db.env, LD_LIBRARY_PATH=os.environ["LD_LIBRARY_PATH"])
     proc = subprocess.Popen(["nice", "-n", "10", str(bin_dir / name)], cwd=cwd, env=env,
@@ -135,7 +137,7 @@ def verify_services(db, bin_dir, log, options):
     two_nodes = action == "cluster" or options.get("two_nodes", False)
     names = ("node_a", "node_b") if two_nodes else ("node_a",)
     local_preview = action == "browser" and "ports" not in options
-    gate, *chat_ports = ports(1 + len(names) + int(local_preview))
+    gate, file_port, *chat_ports = ports(2 + len(names) + int(local_preview))
     if local_preview:
         entry = preview = chat_ports.pop()
     nodes = dict(zip(names, chat_ports, strict=True))
@@ -170,6 +172,7 @@ def verify_services(db, bin_dir, log, options):
         start("StatusServer", status + redis + node_list(nodes), b"StatusServer ready")
         gate_config = status + mysql + redis + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
         if action in ("auth", "browser", "serve"):
+            start("FileServer", redis + f"[FileServer]\nPort={file_port}\n", b"FileServer ready")
             inbox = stack.enter_context(mailbox(state))
             verify = f"[VerifyServer]\nSocket={state}/verify.sock\n"
             mail = f"[Mail]\nSocket={state}/mail.sock\nFrom=noreply@example.invalid\n"
@@ -222,9 +225,9 @@ def verify_services(db, bin_dir, log, options):
             return login
 
         if action == "serve":
-            serve_preview(db, gate, origin, preview, options["work"], processes, inbox.deliveries)
+            serve_preview(db, gate, file_port, origin, preview, options["work"], processes, inbox.deliveries)
         elif action == "browser":
-            verify_browser(db, gate, origin, preview, options["work"], check, sensitive, inbox,
+            verify_browser(db, gate, file_port, origin, preview, options["work"], check, sensitive, inbox,
                            options["check_idle"], two_nodes)
             check("浏览器获取四封隔离邮件，拒收无记录，重发沿用原码，重置后清除",
                   [address for address, _ in inbox.deliveries] == [

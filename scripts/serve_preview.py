@@ -46,8 +46,8 @@ def wait_for_stop(stream, processes, keys, origin, *, display=print, deliveries=
     display("联调时间已到，正在关闭服务", flush=True)
 
 
-def serve_preview(db, gate, origin, port, work, processes, deliveries=()):
-    env = dict(db.env, LIGHTCHAT_GATE_PORT=str(gate))
+def serve_preview(db, gate, file_port, origin, port, work, processes, deliveries=()):
+    env = dict(db.env, LIGHTCHAT_GATE_PORT=str(gate), LIGHTCHAT_FILE_PORT=str(file_port))
     env.pop("LD_LIBRARY_PATH", None)
     command = ["nice", "-n", "10", "node", "node_modules/vite/bin/vite.js", "preview",
                "--host", HOST, "--port", str(port), "--strictPort", "--logLevel", "silent"]

@@ -245,9 +245,9 @@ class TestPreview(unittest.TestCase):
         proc.wait.side_effect = [subprocess.TimeoutExpired("node", 10), 0]
         db = Mock(env={"LD_LIBRARY_PATH": "local"}, keys=self.keys)
         with self.assertRaisesRegex(RuntimeError, "stop"):
-            serve_preview.serve_preview(db, 5000, "local", 5001, "web", [self.server])
+            serve_preview.serve_preview(db, 5000, 5002, "local", 5001, "web", [self.server])
         ready.assert_called_once_with(5001)
-        self.assertEqual(start.call_args.kwargs["env"], {"LIGHTCHAT_GATE_PORT": "5000"})
+        self.assertEqual(start.call_args.kwargs["env"], {"LIGHTCHAT_GATE_PORT": "5000", "LIGHTCHAT_FILE_PORT": "5002"})
         self.assertNotIn("sample", str(start.call_args))
         proc.terminate.assert_called_once()
         proc.kill.assert_called_once()

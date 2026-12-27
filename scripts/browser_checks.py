@@ -89,13 +89,13 @@ BROWSER_STEPS = [
 ]
 
 
-def verify_browser(db, gate, origin, preview, work, check, sensitive, inbox, check_idle, two_nodes):
+def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive, inbox, check_idle, two_nodes):
     root = db.state.parent
     review = root / "deps/web-review"
     if review.resolve() != review or not (review / "node_modules/playwright").is_dir():
         raise RuntimeError("未安装私有 Playwright 依赖")
     screenshots = Path(tempfile.mkdtemp(dir=root / "build", prefix="review-"))
-    env = dict(db.env, LIGHTCHAT_GATE_PORT=str(gate),
+    env = dict(db.env, LIGHTCHAT_GATE_PORT=str(gate), LIGHTCHAT_FILE_PORT=str(file_port),
                PLAYWRIGHT_BROWSERS_PATH=str(review / "browsers"))
     env.pop("LD_LIBRARY_PATH", None)
     marker = secrets.token_hex(12)
