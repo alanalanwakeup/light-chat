@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, Inbox, LogOut, MessageCircle, Search, SendHorizontal, Users, X } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { Login } from './Login'
-import type { Account, ChatClient, Conversation, Session } from './client'
+import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
+import { textProblem } from './messages'
 import mark from './mark.svg'
 
 export function App({ client }: { client: ChatClient }) {
@@ -35,8 +36,18 @@ type ListState =
   | { status: 'loading' | 'error' }
   | { status: 'ready', items: readonly Conversation[] }
 
+function threadPreview(draft: string | undefined, last?: Message, hasHistory?: boolean) {
+  if (draft) return '［草稿］' + draft
+  if (!last) return hasHistory ? '已有消息' : '暂无消息'
+  if ('state' in last && last.state !== 'sending') return '［待重试］' + last.text
+  return last.text
+}
+
+const localConnection = { online: () => true, subscribe: () => () => {} }
+
 function InboxView({ session, onLogout }: { session: Session, onLogout: () => void }) {
-  const { account, contacts } = session
+  const { account, contacts, connection = localConnection } = session
+  const online = useSyncExternalStore(connection.subscribe, connection.online)
   const [list, setList] = useState<ListState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [directory, setDirectory] = useState(false)
@@ -46,12 +57,15 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
 
   useEffect(() => {
     let current = true
+    const update = (items: readonly Conversation[]) => setList({ status: 'ready', items })
     setList({ status: 'loading' })
+    // 首次加载途中断网时，订阅仍能接到重连后的列表。
+    const unsubscribe = session.messaging?.subscribe(update)
     session.conversations().then(
-      items => { if (current) setList({ status: 'ready', items }) },
+      items => { if (current && !session.messaging) update(items) },
       () => { if (current) setList({ status: 'error' }) },
     )
-    return () => { current = false }
+    return () => { current = false; unsubscribe?.() }
   }, [session, attempt])
 
   const items = list.status === 'ready' ? list.items : []
@@ -90,7 +104,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         </nav>
         <div className="threads">
           {!directory && list.status === 'loading' && <p role="status">正在加载会话…</p>}
-          {!directory && list.status === 'error' && (
+          {!directory && online && list.status === 'error' && (
             <div className="notice" role="alert">
               会话加载失败
               <button onClick={() => setAttempt(attempt + 1)}>重新加载</button>
@@ -110,7 +124,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
                 {peer.handle && <span>@{peer.handle}</span>}
               </span>
             </button>
-          )) : filtered.map(({ id, peer, messages, hasHistory }) => {
+          )) : filtered.map(({ id, peer, messages, hasHistory, unread }) => {
             const last = messages.at(-1)
             return (
               <button key={id} className="thread" aria-current={id === active.id}
@@ -118,9 +132,14 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
                 <Avatar person={peer} />
                 <span className="summary">
                   <strong>{peer.name}</strong>
-                  <span>{drafts[id] ? '［草稿］' + drafts[id] : last?.text ?? (hasHistory ? '已有消息' : '暂无消息')}</span>
+                  <span>{threadPreview(drafts[id], last, hasHistory)}</span>
                 </span>
-                <time>{last?.time}</time>
+                <span className="activity">
+                  {last?.time && <time>{last.time}</time>}
+                  {!!unread && <span className="unread" aria-label={unread + ' 条未读'}>
+                    {unread > 99 ? '99+' : unread}
+                  </span>}
+                </span>
               </button>
             )
           })}
@@ -128,7 +147,9 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         <footer>
           <Avatar person={account} />
           <strong>{account.name}</strong>
-          <span className="badge">{session.demo ? '离线演示' : '已连接'}</span>
+          <span className={online ? 'badge' : 'badge waiting'} aria-live="polite">
+            {session.demo ? '离线演示' : online ? '已连接' : '正在重连…'}
+          </span>
           <button className="icon" aria-label="退出登录" title="退出登录" onClick={onLogout}><LogOut /></button>
         </footer>
       </aside>
@@ -151,6 +172,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         </section>
       ) : !directory && active ? (
         <Chat key={selected ?? 'first-' + active.id} account={account} thread={active} back={back}
+          messaging={session.messaging} online={online} opened={selected !== undefined}
           draft={drafts[active.id] ?? ''} edit={text => setDrafts({ ...drafts, [active.id]: text })} />
       ) : (
         <section className="placeholder"><MessageCircle />请选择{label}</section>
@@ -162,18 +184,71 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
 interface ChatProps {
   account: Account
   thread: Conversation
+  messaging?: Messaging
+  online: boolean
+  opened: boolean
   back: () => void
   draft: string
   edit: (value: string) => void
 }
 
-function Chat({ account, thread, back, draft, edit }: ChatProps) {
+function Delivery({ message, threadId, messaging, online }: {
+  message: Message, threadId: number, messaging?: Messaging, online: boolean
+}) {
+  if (!('state' in message)) {
+    return <><time>{message.time}</time>{message.mine && messaging && <span>已发送</span>}</>
+  }
+  if (message.state === 'sending') return '发送中…'
+  return (
+    <>
+      <span>{message.state === 'timeout' ? '确认超时' : '发送失败'}</span>
+      <button disabled={!online} onClick={() => messaging?.retry(threadId, message.id)}>重试</button>
+    </>
+  )
+}
+
+const narrow = () => window.matchMedia?.('(max-width: 700px)')
+function watchVisibility(update: () => void) {
+  const media = narrow()
+  media?.addEventListener('change', update)
+  document.addEventListener('visibilitychange', update)
+  return () => {
+    media?.removeEventListener('change', update)
+    document.removeEventListener('visibilitychange', update)
+  }
+}
+
+function Chat({ account, thread, messaging, online, opened, back, draft, edit }: ChatProps) {
   const { peer, messages } = thread
   const history = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const problem = messaging && textProblem(draft)
+  const canSend = online && !!messaging && !!draft.trim() && !problem
+  const visible = useSyncExternalStore(watchVisibility,
+    () => !document.hidden && (opened || !narrow()?.matches))
+
+  useEffect(() => {
+    if (!visible || !messaging) return
+    messaging.view(thread.id)
+    return () => messaging.view()
+  }, [visible, messaging, thread.id])
+
+  useEffect(() => {
+    if (visible && thread.sync === 'ready' && thread.unread && thread.latestId) {
+      messaging?.markRead(thread.id, thread.latestId)
+    }
+  }, [visible, messaging, thread.id, thread.sync, thread.unread, thread.latestId, messages])
+
+  function send() {
+    if (!canSend || !messaging.send(thread.id, draft)) return
+    edit('')
+    input.current?.focus()
+  }
+
   useLayoutEffect(() => {
     const element = history.current
     if (element) element.scrollTop = element.scrollHeight
-  }, [])
+  }, [messages.length, visible])
 
   return (
     <section className="chat" aria-label={`与${peer.name}的对话`}>
@@ -182,31 +257,48 @@ function Chat({ account, thread, back, draft, edit }: ChatProps) {
         <Avatar person={peer} />
         <h2>{peer.name}</h2>
       </header>
+      {thread.sync === 'loading' && !messages.length && <div className="sync" role="status">正在同步消息…</div>}
+      {(thread.sync === 'error' || thread.sync === 'readError') && (
+        <div className="sync" role="alert">
+          {thread.sync === 'error' ? '历史消息加载失败' : '已读状态更新失败'}
+          <button onClick={() => messaging?.view(thread.id)}>重新同步</button>
+        </div>
+      )}
       <div className="history" ref={history} role="log" aria-label="消息记录">
-        {!messages.length && (
+        {!messages.length && thread.sync !== 'loading' && thread.sync !== 'error' && (
           <div className="profile">
             <Avatar person={peer} />
             <h3>{peer.name}</h3>
             <span>{thread.hasHistory ? '历史消息尚未加载' : '暂无消息记录'}</span>
           </div>
         )}
-        {messages.map(({ id, mine, text, time }) => (
-          <div className={mine ? 'message mine' : 'message'} key={id}>
-            <Avatar person={mine ? account : peer} />
+        {messages.map(message => (
+          <div className={message.mine ? 'message mine' : 'message'} key={message.id}>
+            <Avatar person={message.mine ? account : peer} />
             <div>
-              <span className="sr-only">{mine ? '我' : peer.name}</span>
-              <p>{text}</p>
-              <time>{time}</time>
+              <span className="sr-only">{message.mine ? '我' : peer.name}</span>
+              <p>{message.text}</p>
+              <div className="delivery">
+                <Delivery online={online} message={message} threadId={thread.id} messaging={messaging} />
+              </div>
             </div>
           </div>
         ))}
       </div>
       <div className="composer">
-        <textarea aria-label="消息草稿" placeholder="输入消息…" rows={2} value={draft}
-          onChange={e => edit(e.target.value)} />
+        <textarea ref={input} aria-label="消息草稿" placeholder="输入消息…" rows={2} value={draft}
+          onChange={e => edit(e.target.value)}
+          onKeyDown={e => {
+            if (!messaging || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing ||
+                e.nativeEvent.keyCode === 229) return
+            e.preventDefault()
+            if (!e.repeat) send()
+          }} />
         <div>
-          <span>当前仅可编辑草稿</span>
-          <button disabled aria-label="发送消息"><SendHorizontal /></button>
+          {!online ? <span role="status">正在重连，草稿已保留</span>
+            : problem ? <span role="alert">{problem}</span>
+            : <span>{messaging ? 'Enter 发送，Shift + Enter 换行' : '当前仅可编辑草稿'}</span>}
+          <button disabled={!canSend} onClick={send} aria-label="发送消息"><SendHorizontal /></button>
         </div>
       </div>
     </section>
