@@ -1,9 +1,30 @@
 #include "Avatar.h"
+#include "AvatarUrl.h"
+#include <charconv>
 #include <boost/beast/core/detail/base64.hpp>
 #include <png.h>
 #include <vector>
 
 namespace lightchat::avatar {
+FileKind DownloadFile(std::string_view id) {
+    if (id.size() > 40) return FileKind::Invalid;
+    if (ValidUrl("media://avatar/" + std::string(id))) return FileKind::Avatar;
+    // 旧版 MakeFileId("avatar_") 使用微秒时间戳加十六进制 mt19937_64 输出。
+    if (id.substr(0, 7) != "avatar_" || id.size() < 25 || id[23] != '_' ||
+        id.substr(7, 16).find_first_not_of("0123456789") != std::string_view::npos ||
+        id.find_first_not_of("0123456789abcdef", 24) != std::string_view::npos)
+        return FileKind::Invalid;
+    return FileKind::LegacyAvatar;
+}
+
+int ViewerId(std::string_view value) {
+    if (value.empty() || value.front() == '0') return 0;
+    int uid = 0;
+    const auto end = value.data() + value.size();
+    auto parsed = std::from_chars(value.data(), end, uid);
+    return parsed.ec == std::errc{} && parsed.ptr == end && uid > 0 ? uid : 0;
+}
+
 bool ValidRequest(const Json::Value& request) {
     const auto& uid = request["uid"];
     return request.size() == 5 && (uid.type() == Json::intValue || uid.type() == Json::uintValue) &&

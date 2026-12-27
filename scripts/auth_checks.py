@@ -174,7 +174,7 @@ def verify_services(db, bin_dir, log, options):
         start("StatusServer", status + redis + node_list(nodes), b"StatusServer ready")
         gate_config = status + mysql + redis + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
         if action in ("auth", "browser", "serve"):
-            start("FileServer", redis + f"[FileServer]\nPort={file_port}\n", b"FileServer ready")
+            start("FileServer", mysql + redis + f"[FileServer]\nPort={file_port}\n", b"FileServer ready")
             inbox = stack.enter_context(mailbox(state))
             verify = f"[VerifyServer]\nSocket={state}/verify.sock\n"
             mail = f"[Mail]\nSocket={state}/mail.sock\nFrom=noreply@example.invalid\n"
