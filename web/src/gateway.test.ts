@@ -175,7 +175,7 @@ describe('注册接口', () => {
     }
   })
 
-  it('只映射旧版内置头像，未识别的路径沿用默认头像', async () => {
+  it('映射旧版内置头像，未识别的路径沿用默认头像', async () => {
     const peer = { ...login.friend_list[0], icon: 'https://example.invalid/profile' }
     const session = await connect({ ...login, icon: ':/res/head_2.jpg', friend_list: [peer] })
     expect(session.account.portrait).toBe(1)
@@ -1143,6 +1143,27 @@ describe('查找用户', () => {
 describe('联系人资料', () => {
   const active = { error: 0, uid: 7, friend_id: 8, relation_active: true }
 
+  it('登录与 1046 保留本人和好友的头像，换图同步会话，明确清空后不再使用缓存', async () => {
+    const icon = 'media://avatar/avatar_1700000000000000_abcd'
+    const next = 'media://avatar/avatar_' + 'd'.repeat(32)
+    const peer = { ...login.friend_list[0], icon }
+    const { session } = await ready({ ...login, icon, friend_list: [peer] })
+    expect(session.account.avatarUrl).toBe(icon)
+    expect(session.contacts[0].avatarUrl).toBe(icon)
+    for (const [value, expected] of [[undefined, icon], [next, next], [undefined, next], ['', undefined]]) {
+      const check = session.refreshFriend!(8)
+      socket.reply(1046, { ...active, icon: value })
+      expect(await check).toBe(true)
+      expect(session.contacts[0].avatarUrl).toBe(expected)
+      expect((await session.conversations())[0].peer.avatarUrl).toBe(expected)
+    }
+    const check = session.refreshFriend!(8)
+    socket.reply(1046, { ...active, icon: ':/res/head_5.jpg' })
+    expect(await check).toBe(true)
+    expect(session.contacts[0].portrait).toBe(4)
+    session.close()
+  })
+
   it('登录时分别保留公开名字和本方备注，缺少性别时使用未知', async () => {
     const session = await connect()
     expect(session.contacts).toMatchObject([
@@ -1228,6 +1249,30 @@ describe('更换头像', () => {
     expect(again.account.avatarUrl).toBe(url)
     expect(again.account.avatarPreview).toBeUndefined()
     again.close()
+  })
+
+  it('非头像编辑因帧长省略 icon 时，保留本人原有头像', async () => {
+    for (const icon of [url, ':/res/head_2.jpg']) {
+      const session = await connect({ ...login, icon })
+      const edit = session.updateProfile!({ sex: 2 })
+      socket.reply(1038, { ...login, sex: 2 })
+      await edit
+      if (icon === url) expect(session.account.avatarUrl).toBe(url)
+      else expect(session.account.portrait).toBe(1)
+      session.close()
+    }
+  })
+
+  it('账号退出会停止在途下载，后续订阅不能再用旧票据', async () => {
+    const session = await connect({ ...login, icon: url })
+    http.mockImplementationOnce((_, init) => new Promise((_, reject) =>
+      init.signal.addEventListener('abort', () => reject(new Error()))))
+    session.avatars!.subscribe(url, vi.fn())
+    expect(http.mock.calls[1][1].signal.aborted).toBe(false)
+    session.close()
+    expect(http.mock.calls[1][1].signal.aborted).toBe(true)
+    session.avatars!.subscribe(url, vi.fn())
+    expect(http).toHaveBeenCalledTimes(2)
   })
 
   it('同账号重连时只复用与登录头像地址匹配的预览', async () => {
