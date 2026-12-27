@@ -488,7 +488,7 @@ button.info-row:hover:enabled { background: #f7f7f7; }
 .actions .open-chat:hover { filter: brightness(.85); }
 .actions .voice::before { background-image: url('./qt/voice_chat_normal.png'); }
 .actions .video::before { background-image: url('./qt/video_chat_normal.png'); }
-.actions button:disabled, .files { opacity: .55; }
+.actions button:disabled { opacity: .55; }
 .no-thread { margin-top: 24px; text-align: center; color: #777; }
 
 /* 聊天区 */
@@ -535,6 +535,37 @@ h2 { font-size: 18px; font-weight: 400; }
 .sent { display: block; width: 16px; height: 16px; background: url('./qt/readed.png') center / contain; }
 .delivery:has(.sent) { position: absolute; left: -20px; top: calc(50% - 8px); }
 .composer { background: white; flex: none; }
+.composer.dragging { outline: 2px dashed #1aad19; outline-offset: -3px; }
+.attachments {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  overflow-x: auto;
+  list-style: none;
+  margin: 0;
+  padding: 10px 16px 4px 10px;
+}
+.attachments li { position: relative; flex: none; min-width: 26px; min-height: 26px; }
+.attachments img { display: block; max-width: 120px; max-height: 80px; }
+.attachments button {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  right: -7px;
+  top: -7px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  color: white;
+  background: #777;
+  border: 1px solid white;
+}
+.attachments button:hover { background: #444; }
+.file-info { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 12px 0 4px; }
+.file-info svg { color: #5785ac; }
+.file-info bdi { display: block; max-width: min(200px, 45vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.file-info span { color: #777; font-size: 12px; }
+.attachments + textarea { height: 54px; }
 .tools {
   display: flex;
   gap: 17px;
@@ -544,7 +575,7 @@ h2 { font-size: 18px; font-weight: 400; }
   border-bottom: 1px solid #ececec;
 }
 .tools .smile { width: 25px; height: 25px; background-image: url('./qt/smile.png'); }
-.smile:hover, .smile[aria-expanded="true"] { filter: brightness(.6); }
+.files:hover, .smile:hover, .smile[aria-expanded="true"] { filter: brightness(.6); }
 .tools .files { background-image: url('./qt/filedir.png'); }
 .tools .popup-content {
   bottom: 32px;
@@ -595,6 +626,8 @@ textarea {
   .send { padding-right: 12px; font-size: 11px; }
   .send button { width: 72px; }
   .composer { padding-bottom: env(safe-area-inset-bottom); }
+  .attachments { padding-top: 14px; gap: 20px; }
+  .attachments button { width: 26px; height: 26px; right: -10px; top: -10px; }
   textarea { height: clamp(58px, 12dvh, 108px); font-size: 16px; }
 }
 @media (max-height: 430px) {
@@ -602,6 +635,7 @@ textarea {
   .sidebar { padding-top: 10px; }
   .sidebar .popup-content { top: auto; bottom: 0; max-height: 155px; }
   .tools .popup-content { max-height: calc(100dvh - 150px); }
-  textarea { height: 48px; }
+  .attachments img { max-height: 50px; }
+  textarea, .attachments + textarea { height: 48px; }
   header { height: 40px; }
 }

@@ -3,8 +3,10 @@ import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
 import { Avatar, Avatars } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
-import { canMessage, textProblem } from './messages'
-import { ComposerTools, Sidebar } from './Tools'
+import { canMessage } from './messages'
+import { Sidebar } from './Tools'
+import { Composer } from './Composer'
+import { emptyDraft, type Draft } from './attachments'
 import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
 import { FriendRequest } from './FriendRequest'
 import { UserSearch } from './UserSearch'
@@ -43,8 +45,9 @@ type ListState =
   | { status: 'loading' | 'error' }
   | { status: 'ready', items: readonly Conversation[] }
 
-function threadPreview(draft: string | undefined, last?: Message, hasHistory?: boolean) {
-  if (draft) return '［草稿］' + draft
+function threadPreview(draft: Draft | undefined, last?: Message, hasHistory?: boolean) {
+  if (draft?.text) return '［草稿］' + draft.text
+  if (draft?.attachments.length) return '［草稿］附件 ' + draft.attachments[0].file.name
   if (!last) return hasHistory ? '已有消息' : '暂无消息'
   if ('state' in last && last.state !== 'sending') return '［待重试］' + last.text
   return last.text
@@ -85,7 +88,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const [showApplications, setShowApplications] = useState(false)
   const applications = useApplications(session)
   const application = applications.entries.find(item => item.sender.id === applicantId)
-  const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const [drafts, setDrafts] = useState<Record<number, Draft>>({})
   const [opening, setOpening] = useState<'pending' | 'error'>()
   const visit = useRef(0)
 
@@ -294,9 +297,9 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
           </div>
         </section>
       ) : !directory && active ? (
-        <Chat key={selected ?? 'first-' + active.id} account={account} thread={active} back={back}
+        <Chat key={selected === active.id ? selected : 'first-' + active.id} account={account} thread={active} back={back}
           session={session} online={online} visible={visible}
-          draft={drafts[active.id] ?? ''} edit={text => setDrafts({ ...drafts, [active.id]: text })} />
+          draft={drafts[active.id] ?? emptyDraft} edit={value => setDrafts(prev => ({ ...prev, [active.id]: value }))} />
       ) : (
         <section className="placeholder"><MessageCircle />请选择{label}</section>
       )}
@@ -346,8 +349,8 @@ interface ChatProps {
   online: boolean
   visible: boolean
   back: () => void
-  draft: string
-  edit: (value: string) => void
+  draft: Draft
+  edit: (value: Draft) => void
 }
 
 function Delivery({ message, threadId, messaging, canRetry }: {
@@ -380,11 +383,6 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
   const { messaging } = session
   const { peer, messages } = thread
   const history = useRef<HTMLDivElement>(null)
-  const input = useRef<HTMLTextAreaElement>(null)
-  const nextCaret = useRef<number | null>(null)
-  const problem = messaging && textProblem(draft)
-  const canSend = online && canMessage(peer) && !!messaging && !!draft.trim() && !problem
-
   useEffect(() => {
     if (!visible || !messaging) return
     messaging.view(thread.id)
@@ -396,27 +394,6 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
       messaging?.markRead(thread.id, thread.latestId)
     }
   }, [visible, messaging, thread.id, thread.sync, thread.unread, thread.latestId, messages])
-
-  function insertEmoji(text: string) {
-    if (!input.current) return
-    const { selectionStart, selectionEnd } = input.current
-    nextCaret.current = selectionStart + text.length
-    edit(draft.slice(0, selectionStart) + text + draft.slice(selectionEnd))
-  }
-
-  // 受控输入框的值统一由 React 写入，提交更新后再恢复选区和焦点。
-  useLayoutEffect(() => {
-    if (nextCaret.current === null || !input.current) return
-    input.current.focus()
-    input.current.setSelectionRange(nextCaret.current, nextCaret.current)
-    nextCaret.current = null
-  })
-
-  function send() {
-    if (!canSend || !messaging.send(thread.id, draft)) return
-    edit('')
-    input.current?.focus()
-  }
 
   useLayoutEffect(() => {
     const element = history.current
@@ -462,23 +439,8 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
           </div>
         ))}
       </div>
-      <div className="composer">
-        <ComposerTools insert={insertEmoji} />
-        <textarea ref={input} aria-label="消息草稿" rows={2} value={draft}
-          onChange={e => edit(e.target.value)}
-          onKeyDown={e => {
-            if (!messaging || e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing ||
-                e.nativeEvent.keyCode === 229) return
-            e.preventDefault()
-            if (!e.repeat) send()
-          }} />
-        <div className="send">
-          {!online ? <span role="status">正在重连，草稿已保留</span>
-            : problem ? <span role="alert">{problem}</span>
-            : <span>{messaging ? 'Enter 发送，Shift + Enter 换行' : '当前仅可编辑草稿'}</span>}
-          <button disabled={!canSend} onClick={send} aria-label="发送消息">发送</button>
-        </div>
-      </div>
+      <Composer draft={draft} edit={edit} online={online} active={canMessage(peer)}
+        send={messaging && (text => messaging.send(thread.id, text))} />
     </section>
   )
 }

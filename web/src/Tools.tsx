@@ -89,7 +89,7 @@ export function Sidebar({ session, online, directory, pending, profile, openProf
 
 const faces = ['🙂', '😄', '😂', '😊', '😍', '🤔', '😅', '😭', '👍', '👏', '🤝', '🙏', '❤️', '🎉', '🌹', '☕']
 
-export function ComposerTools({ insert }: { insert: (text: string) => void }) {
+export function ComposerTools({ insert, choose }: { insert: (text: string) => void, choose: () => void }) {
   return (
     <div className="tools">
       <Popup label="表情" icon="smile">
@@ -97,7 +97,7 @@ export function ComposerTools({ insert }: { insert: (text: string) => void }) {
           <button key={face} onClick={() => { close(); insert(face) }}>{face}</button>
         ))}
       </Popup>
-      <button disabled className="files" aria-label="发送文件（暂未开放）" title="发送文件暂未开放" />
+      <button className="files" aria-label="添加附件" title="添加附件" onClick={choose} />
     </div>
   )
 }
