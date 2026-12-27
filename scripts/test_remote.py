@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 import auth_checks
 import remote
 import remote_runner as runner
+import serve_preview
 import sync_source
 
 
@@ -144,6 +145,133 @@ class TestRelease(unittest.TestCase):
     def test_stops_at_first_failed_suite(self, run):
         self.assertEqual(runner.verify_suites("root", "bin", Mock(), "web", (1, 2)), 5)
         self.assertEqual(run.call_count, 2)
+
+
+class TestPreview(unittest.TestCase):
+    def setUp(self):
+        self.keys = {"user7": "first-sample", "user8": "second-sample", "admin": "other-sample"}
+        self.stream = io.BytesIO()
+        self.output = io.StringIO()
+        self.server = Mock()
+        self.server.poll.return_value = None
+
+    @patch("serve_preview.HOST", "127.0.0.1", create=True)
+    @patch("serve_preview.gateway", create=True, return_value={"error": 1001})
+    @patch("serve_preview.http.client.HTTPConnection")
+    def test_ready_needs_the_page_and_login_proxy(self, connection, gateway):
+        client = connection.return_value
+        page = client.getresponse.return_value
+        page.status = 200
+        page.read.return_value = b'<div id="root"></div>'
+        self.assertTrue(serve_preview.preview_ready(51000))
+        gateway.assert_called_once_with(51000, b"{")
+        gateway.return_value = {"error": 0}
+        self.assertFalse(serve_preview.preview_ready(51000))
+        client.request.side_effect = ConnectionRefusedError()
+        self.assertFalse(serve_preview.preview_ready(51000))
+        self.assertEqual(client.close.call_count, 3)
+
+    def wait(self):
+        def display(text, *, flush):
+            print(text, file=self.output, flush=flush)
+        serve_preview.wait_for_stop(self.stream, [self.server], self.keys, "local", display=display)
+        return self.output.getvalue()
+
+    @patch("serve_preview.select.select", return_value=([1], [], []))
+    def test_eof_or_unknown_command_never_displays_credentials(self, _):
+        for data in (b"", b"0x"):
+            self.stream = io.BytesIO(data)
+            self.assertNotIn("sample", self.wait())
+
+    @patch("serve_preview.select.select", return_value=([1], [], []))
+    def test_explicit_request_only_shows_selected_test_account(self, _):
+        self.stream = io.BytesIO(b"7")
+        result = self.wait()
+        self.assertIn("seven@example.invalid", result)
+        self.assertIn(self.keys["user7"], result)
+        self.assertNotIn(self.keys["user8"], result)
+        self.assertNotIn(self.keys["admin"], result)
+
+    @patch("serve_preview.time.monotonic", side_effect=[0, 3600])
+    @patch("serve_preview.select.select")
+    def test_time_limit_closes_without_reading(self, select, _):
+        self.assertIn("时间已到", self.wait())
+        select.assert_not_called()
+
+    def test_early_server_exit_is_an_error(self):
+        self.server.poll.return_value = 1
+        with self.assertRaisesRegex(RuntimeError, "提前退出"):
+            self.wait()
+
+    @patch("serve_preview.HOST", "127.0.0.1", create=True)
+    @patch("serve_preview.preview_ready", return_value=True)
+    @patch("serve_preview.wait_for_stop", side_effect=RuntimeError("stop"))
+    @patch("serve_preview.subprocess.Popen")
+    def test_stops_only_started_preview_even_on_failure(self, start, _, ready):
+        proc = start.return_value
+        proc.poll.return_value = None
+        proc.wait.side_effect = [subprocess.TimeoutExpired("node", 10), 0]
+        db = Mock(env={"LD_LIBRARY_PATH": "local"}, keys=self.keys)
+        with self.assertRaisesRegex(RuntimeError, "stop"):
+            serve_preview.serve_preview(db, 5000, "local", 5001, "web", [self.server])
+        ready.assert_called_once_with(5001)
+        self.assertEqual(start.call_args.kwargs["env"], {"LIGHTCHAT_GATE_PORT": "5000"})
+        self.assertNotIn("sample", str(start.call_args))
+        proc.terminate.assert_called_once()
+        proc.kill.assert_called_once()
+        self.server.terminate.assert_not_called()
+
+
+class TestServe(unittest.TestCase):
+    @patch("remote.socket.socket")
+    @patch("remote.subprocess.check_output", return_value=b"43121\n")
+    def test_serve_has_only_local_forward(self, _, socket):
+        socket.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 51000)
+        ssh = sync_source.ssh_command("test-host")
+        command, ports = remote.serve_tunnel(ssh)
+        self.assertEqual(ports, (51000, 43121))
+        self.assertEqual(command[1:3], ["-L", "127.0.0.1:51000:127.0.0.1:43121"])
+        self.assertNotIn("-R", command)
+        self.assertIn("ExitOnForwardFailure=yes", command)
+        self.assertIn("ForwardAgent=no", command)
+        self.assertIn("ClearAllForwardings=yes", ssh)
+
+    @patch("remote.subprocess.check_output")
+    def test_invalid_preview_port(self, probe):
+        for value in (b"0", b"22", b"65536", b"1 2"):
+            probe.return_value = value
+            with self.assertRaises(ValueError):
+                remote.serve_tunnel(["ssh"])
+
+    @patch("remote.serve_tunnel", create=True, return_value=(["tunnel"], (51000, 43121)))
+    @patch("remote.invoke", return_value=4)
+    @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
+    def test_serve_uses_two_nodes_and_propagates_failure(self, _, invoke, tunnel):
+        self.assertEqual(remote.main(["serve", "--fresh"]), 4)
+        tunnel.assert_called_once_with(["ssh"])
+        invoke.assert_called_once_with(["tunnel"], {
+            "action": "serve", "config": "Release", "fresh": True, "two_nodes": True,
+            "ports": (51000, 43121),
+        }, {"x": "hash"})
+
+    def test_only_interactive_terminal_can_request_temporary_password(self):
+        self.assertEqual(remote.serve_input("7", True), b"7")
+        self.assertEqual(remote.serve_input("8", True), b"8")
+        self.assertEqual(remote.serve_input("7", False), None)
+        self.assertEqual(remote.serve_input("8", False), None)
+        self.assertEqual(remote.serve_input("other", True), None)
+        self.assertEqual(remote.serve_input("", True), b"")
+        self.assertEqual(remote.serve_input("", False), b"")
+
+    @patch("remote.run_foreground", create=True, return_value=0)
+    def test_foreground_program_includes_only_required_helpers(self, run):
+        remote.invoke(["ssh"], {"action": "serve"}, {})
+        code = run.call_args.args[1]
+        compile(code, "<serve>", "exec")
+        self.assertIn(b"def serve_preview(", code)
+        self.assertIn(b"def run_integration(", code)
+        self.assertNotIn(b"chromium.launch(", code)
+        self.assertNotIn(b"def verify_cluster(", code)
 
 
 class TestClient(unittest.TestCase):
