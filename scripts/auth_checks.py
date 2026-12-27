@@ -259,6 +259,7 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
     for msg, data in [(1023, {"fromuid": 8}), (1025, {"uid": 8, "thread_id": 0}),
                       (1027, {"uid": 8, "other_id": 7}), (1029, {"uid": 8, "thread_id": 9}),
                       (1039, {"uid": 8, "thread_id": 9, "last_read_message_id": 41}),
+                      (1041, {"uid": 8, "friend_id": 7, "remark": "其他"}),
                       (1045, {"uid": 8, "friend_id": 7})]:
         check(f"拒绝伪造身份 {msg}", request(client, msg, data) == {"error": 1011})
     check("查询本人私聊列表",
@@ -273,6 +274,7 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
           == "demoeight")
     check("非好友不返回资料", request(outsider, 1045, {"uid": 10, "friend_id": 8})
           == {"error": 0, "uid": 10, "friend_id": 8, "relation_active": False})
+    verify_remarks(db, client, outsider, check, sensitive)
     check("拒绝非成员历史", request(outsider, 1029, history) == {"error": 1011})
     check("拒绝非成员已读", request(outsider, 1039, {
         "uid": 10, "thread_id": 9, "last_read_message_id": 41}) == {"error": 1011})
@@ -285,6 +287,44 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
         SELECT COUNT(*) FROM chat_message;
         SELECT user_id,last_read_message_id FROM chat_thread_read_state ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
+
+
+def verify_remarks(db, client, outsider, check, sensitive):
+    pair = {"uid": 7, "friend_id": 8}
+
+    def save(value):
+        return request(client, 1041, {**pair, "remark": value})
+
+    def names():
+        return db.sql("""
+            SELECT remark FROM friend WHERE self_id=7 AND friend_id=8;
+            SELECT remark FROM friend WHERE self_id=8 AND friend_id=7;
+        """, "lightchat")
+
+    check("备注不能只含空白", save(" \t　")["error"] == 1011)
+    check("备注必须为字符串", save(1)["error"] == 1001)
+    limit = "好" * 85
+    check("保留 255 字节备注", save(limit) == {**pair, "remark": limit, "error": 0}
+          and names() == [limit, "乙"])
+    check("拒绝 256 字节备注且原值不变", save(limit + "a")["error"] == 1011 and names() == [limit, "乙"])
+    marker = secrets.token_hex(8)
+    sensitive.append(marker)
+    name = "同桌 🌙" + marker
+    expected = {**pair, "remark": name, "error": 0}
+    check("仅更新本方备注并去除首尾空白", save("　" + name + " ") == expected and names() == [name, "乙"])
+    check("重复保存同一备注也成功", save(name) == expected)
+    check("公开资料不含本方备注", "remark" not in request(client, 1045, pair))
+    missing = request(outsider, 1041, {"uid": 10, "friend_id": 8, "remark": "其他"})
+    check("非好友不能修改备注", missing["error"] == 1017)
+    # 仅在一次性测试库中模拟写入失败，区别于关系失效。
+    db.sql("""CREATE TRIGGER reject_remark BEFORE UPDATE ON friend FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test';""", "lightchat")
+    check("写入出错时保留原值", save("其他")["error"] == 1014 and names() == [name, "乙"])
+    db.sql("DROP TRIGGER reject_remark", "lightchat")
+    for uid, peer, side in [(8, 7, "对方"), (7, 8, "本方")]:
+        db.sql(f"UPDATE friend SET status=0 WHERE self_id={uid} AND friend_id={peer}", "lightchat")
+        check(side + "关系失效后无法修改备注", save("其他")["error"] == 1017 and names() == [name, "乙"])
+        db.sql(f"UPDATE friend SET status=1 WHERE self_id={uid} AND friend_id={peer}", "lightchat")
 
 
 def run_integration(root, bin_dir, log, options):

@@ -65,7 +65,7 @@ TEST(Login, BindsOnlyOnce) {
 }
 
 TEST(Access, RequiresLoginForEveryAction) {
-    for (auto id : {1023, 1025, 1027, 1029, 1039, 1045}) {
+    for (auto id : {1023, 1025, 1027, 1029, 1039, 1041, 1045}) {
         EXPECT_EQ(UidInvalid, Check(0, id, R"({"uid":7,"thread_id":9})"));
     }
     EXPECT_EQ(FriendRelationInvalid, Check(0, 1017, R"({"fromuid":7,"thread_id":9})"));
@@ -81,6 +81,32 @@ TEST(Access, UsesBoundIdentity) {
     EXPECT_EQ(UidInvalid, Check(7, 1045, R"({"uid":7,"friend_id":7})"));
     EXPECT_EQ(UidInvalid, Check(7, 1023, R"({"uid":8,"fromuid":7})"));
     EXPECT_EQ(UidInvalid, Check(7, 999, R"({"uid":7})"));
+}
+
+TEST(Access, RemarkRequiresBoundUserAndDistinctFriend) {
+    EXPECT_EQ(Success, Check(7, 1041, R"({"uid":7,"friend_id":8,"remark":"同桌"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"uid":8,"friend_id":7,"remark":"同桌"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"uid":7,"friend_id":7,"remark":"同桌"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"uid":7,"friend_id":"8","remark":"同桌"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"friend_id":8,"remark":"同桌"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1041, R"({"uid":7,"remark":"同桌"})"));
+    EXPECT_EQ(Error_Json, Check(7, 1041, R"({"uid":7,"friend_id":8,"remark":[]})"));
+    EXPECT_EQ(Error_Json, Check(7, 1041, R"({"uid":7,"friend_id":8})"));
+}
+
+TEST(Remark, TrimsUnicodeSpacesAndCountsUtf8Bytes) {
+    EXPECT_EQ("同桌 🌙", FriendRemark("　同桌 🌙 \t"));
+    std::string limit;
+    for (int i = 0; i < 85; ++i) limit += "好";
+    EXPECT_EQ(limit, FriendRemark(" " + limit + "　"));
+    EXPECT_TRUE(FriendRemark(limit + "a").empty());
+}
+
+TEST(Remark, RejectsBlankMultilineAndInvalidUtf8) {
+    for (const auto* value : {"", "\t　 \n", "A\nB", "A\rB", "\xc0\xaf", "\xf0\x9f"}) {
+        EXPECT_TRUE(FriendRemark(value).empty());
+    }
+    EXPECT_TRUE(FriendRemark(std::string("a\0b", 3)).empty());
 }
 
 TEST(Access, RejectsNonIntegerIdsAndInvalidCursors) {
