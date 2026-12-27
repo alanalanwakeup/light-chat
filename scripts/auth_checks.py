@@ -235,6 +235,7 @@ def verify_services(db, bin_dir, log, options):
         else:
             verify_auth(db, connect, ticket, check, gate, marker, sensitive)
             verify_registration(db, gate, inbox, check, sensitive, connect)
+            verify_password_reset(db, gate, inbox, check, sensitive, connect)
     if action in ("auth", "browser", "serve"):
         sensitive.extend(address for address, _ in inbox.deliveries)
         diagnostics = b"".join(output)
@@ -362,6 +363,88 @@ def verify_registration(db, gate, inbox, check, sensitive, connect):
           and all(row["error"] in (0, 1003, 1012) for row in results)
           and db.sql("SELECT COUNT(*),COUNT(DISTINCT pwd) FROM user WHERE name='晨光'", "lightchat")
           == ["2\t2"] and db.redis("EXISTS code_" + other) == ["0"])
+
+
+def verify_password_reset(db, gate, inbox, check, sensitive, connect):
+    from concurrent.futures import ThreadPoolExecutor
+
+    friends = db.sql("SELECT friend_id FROM friend WHERE self_id=10 AND status=1", "lightchat")
+    email = "ten@example.invalid"
+    key = "code_" + email
+    password = secrets.token_hex(6) + "!."
+    sensitive.append(password)
+
+    def send(address=email):
+        return delivered_code(gate, inbox, check, address, "重置")
+
+    def post(**changes):
+        return gateway(gate, {**body, **changes}, "/reset_pwd")
+
+    def login(value):
+        return gateway(gate, {"email": email, "passwd": value})
+
+    code = send()
+    body = {"user": "demoten", "email": email, "passwd": password, "varifycode": code}
+    check("拒绝重置的错误 JSON、额外字段、无效 ID、邮箱和验证码",
+          gateway(gate, b"{", "/reset_pwd") == {"error": 1001}
+          and all(post(**bad) == {"error": 1001} for bad in [
+              {"uid": 10}, {"confirm": password}, {"user": 10}, {"user": "　"}, {"user": "a" * 21},
+              {"email": "bad"}, {"varifycode": "ABCD"}]))
+    check("非法新口令不消耗验证码", all(post(passwd=value) == {"error": 1006}
+          for value in (password[:5], password + "!!", password + " "))
+          and db.redis("GET " + key) == [code])
+    wrong = ("1" if code[0] == "0" else "0") + code[1:]
+    check("先核对验证码，再核对身份", post(user="newid007", varifycode=wrong) == {"error": 1004}
+          and post(email="other@example.invalid") == {"error": 1003})
+    db.redis(f"PEXPIRE {key} 1")
+    threading.Event().wait(0.05)
+    check("已过期的码不能重置", post() == {"error": 1003})
+    db.redis(f"DEL mail_wait:{email}")
+    code = body["varifycode"] = send()
+    db.redis(f"EXPIRE {key} 120")
+    alias = "Ten@example.invalid"
+    check("邮箱大小写不一致，即使有独立的码也不更新",
+          post(email=alias, varifycode=send(alias)) == {"error": 1007})
+    check("拒绝其他人的 ID、数字 uid、大小写不符和不存在的 ID",
+          all(post(user=value) == {"error": 1007} for value in ("newid007", "10", "DemoTen", "missing"))
+          and db.redis("GET " + key) == [code])
+    original = login(db.keys["user10"])
+    check("身份核对失败后仍可使用原口令", original.get("uid") == 10 and bool(original.get("token")))
+    sensitive.append(original["token"])
+    active = connect()
+    check("重置前原票据可进入聊天", request(active, 1005, {"uid": 10, "token": original["token"]}).get("error") == 0)
+    db.sql("""CREATE TRIGGER reject_reset BEFORE UPDATE ON user FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("重置写库失败不续期、不清码、不撤销票据、不改变口令",
+          post() == {"error": 1008} and db.redis("GET " + key) == [code]
+          and 0 < int(db.redis("TTL " + key)[0]) <= 120 and db.redis("GET utoken_10") == [original["token"]]
+          and login(password) == {"error": 1009})
+    db.sql("DROP TRIGGER reject_reset", "lightchat")
+    success = {"error": 0, "email": email, "lightchat_id": "demoten"}
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        replies = list(workers.map(lambda _: post(), range(2)))
+    check("重试同一码只更新一次，成功应答不含口令或验证码",
+          replies.count(success) == 1 and all(row in (success, {"error": 1003}, {"error": 1012})
+                                               for row in replies))
+    check("重置成功清码，重放不能修改口令", db.redis(f"EXISTS {key} code_errors:{email}") == ["0"]
+          and post(passwd=password[:-1]) == {"error": 1003})
+    check("旧票据无法重新连接，旧口令不能登录",
+          db.redis("EXISTS utoken_10") == ["0"]
+          and request(connect(), 1005, {"uid": 10, "token": original["token"]}) == {"error": 1011}
+          and login(db.keys["user10"]) == {"error": 1009})
+    check("合成账号重置后保存哈希，资料和其他账号不变", db.sql("""
+        SELECT uid,name,lightchat_id,LEFT(pwd,3)='$y$' FROM user WHERE uid=10;
+        SELECT COUNT(*) FROM user WHERE uid IN (7,8) AND LEFT(pwd,3) <> '$y$';
+    """, "lightchat") == ["10\tTen\tdemoten\t1", "2"])
+    check("重置不会立即中断已登录连接", request(active, 1023, {"fromuid": 10}) == {"error": 0})
+    new = login(password)
+    check("新口令可以登录原账号", new.get("uid") == 10 and new.get("lightchat_id") == "demoten"
+          and bool(new.get("token")) and new["token"] != original["token"])
+    sensitive.append(new["token"])
+    account = request(connect(), 1005, {"uid": 10, "token": new["token"]})
+    check("新票据可进入聊天并保留原有好友", account.get("error") == 0 and account.get("uid") == 10
+          and friends and {int(uid) for uid in friends} == {row["uid"] for row in account.get("friend_list", [])})
+    check("新口令进入聊天后旧连接收到下线通知", response(active, 1021) == {"error": 0, "uid": 10})
 
 
 def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
@@ -638,6 +721,7 @@ def verify_approvals(db, ten, eight, seven, connect, check, sensitive, rows):
         "uid": 22, "name": "样本", "lightchat_id": "sample22", "remark": "同学",
     }, ten, 10, "", 70, [(22, "以前")], 100))
     db.sql("""
+        UPDATE user SET icon='' WHERE uid=22;
         UPDATE private_chat SET user1_id=10,user2_id=22 WHERE thread_id=70;
         ALTER TABLE private_chat ALTER CHECK private_chat_chk_1 ENFORCED;
     """, "lightchat")
@@ -855,6 +939,8 @@ def verify_profile(db, seven, ten, check, sensitive):
     short = save(name="仅名字")
     check("超大旧头像不妨碍本人资料应答", short.get("error") == 0 and short.get("name") == "仅名字"
           and "icon" not in short and cached("仅名字", 2, "newid007", dates))
+    # 还原超大头像样本，避免后续好友重新登录的快照超过单帧上限。
+    db.sql("UPDATE user SET icon='' WHERE uid=7", "lightchat")
 
 
 def verify_remarks(db, client, outsider, check, sensitive):
