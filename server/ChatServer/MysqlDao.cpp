@@ -86,7 +86,13 @@ ErrorCodes MysqlDao::UpdateUserProfile(int uid, const ProfileUpdate& changes, Pr
 			if (status != Success) return status;
 		}
 		const bool change_id = !result.previous_lightchat_id.empty();
-		if (changes.name || changes.sex || change_id) {
+		if (changes.icon) {
+			std::unique_ptr<sql::PreparedStatement> update(con->prepareStatement(
+				"UPDATE user SET icon=? WHERE uid=?"));
+			update->setString(1, *changes.icon);
+			update->setInt(2, uid);
+			update->executeUpdate();
+		} else if (changes.name || changes.sex || change_id) {
 			std::unique_ptr<sql::PreparedStatement> update(con->prepareStatement(
 				"UPDATE user SET name = IF(?, ?, name), sex = IF(?, ?, sex), "
 				"lightchat_id = IF(?, ?, lightchat_id), "

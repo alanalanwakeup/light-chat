@@ -1,5 +1,6 @@
 #include "Access.h"
 #include "Auth.h"
+#include "AvatarUrl.h"
 #include "data.h"
 #include <charconv>
 
@@ -92,6 +93,10 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
     case ID_CREATE_PRIVATE_CHAT_REQ:
         return positive("other_id") && body["other_id"].asInt() != uid ? Success : UidInvalid;
     case ID_UPDATE_USER_PROFILE_REQ: {
+        if (body.isMember("icon")) {
+            return body.size() == 2 && body["icon"].isString() && avatar::ValidUrl(body["icon"].asString())
+                ? Success : Error_Json;
+        }
         const bool name = body.isMember("name");
         const bool sex = body.isMember("sex");
         const bool id = body.isMember("lightchat_id");

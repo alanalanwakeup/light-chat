@@ -4,6 +4,7 @@
 #include "ApplicationPage.h"
 #include "Auth.h"
 #include "LogicSystem.h"
+#include "AvatarUrl.h"
 #include "MysqlMgr.h"
 #include "const.h"
 #include "RedisMgr.h"
@@ -355,6 +356,18 @@ void LogicSystem::HeartBeatHandler(std::shared_ptr<CSession> session, int uid, c
 
 void LogicSystem::UpdateUserProfile(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
 	ProfileUpdate changes;
+	if (root.isMember("icon")) {
+		const auto url = root["icon"].asString();
+		std::string owner;
+		if (!RedisMgr::GetInstance()->Get(lightchat::avatar::OwnerKey(url), owner) ||
+			owner != std::to_string(uid)) {
+			Json::Value denied;
+			denied["error"] = UidInvalid;
+			session->Send(denied.toStyledString(), ID_UPDATE_USER_PROFILE_RSP);
+			return;
+		}
+		changes.icon = url;
+	}
 	if (root.isMember("name")) changes.name = lightchat::ProfileName(root["name"].asString());
 	if (root.isMember("sex")) changes.sex = root["sex"].asInt();
 	if (root.isMember("lightchat_id")) changes.lightchat_id = root["lightchat_id"].asString();
@@ -374,8 +387,8 @@ void LogicSystem::UpdateUserProfile(std::shared_ptr<CSession> session, int uid, 
 	response["error"] = error;
 	auto bytes = response.toStyledString();
 	if (bytes.size() > lightchat::frame::kMaxBodySize) {
-		response.removeMember("icon");
 		response.removeMember("desc");
+		if (!changes.icon) response.removeMember("icon");
 		bytes = response.toStyledString();
 	}
 	session->Send(bytes, ID_UPDATE_USER_PROFILE_RSP);

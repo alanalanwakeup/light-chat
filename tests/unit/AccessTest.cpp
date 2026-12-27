@@ -21,6 +21,22 @@ ErrorCodes Check(int uid, short message, const std::string& data) {
     return Authorize(uid, message, root, PrivatePeer);
 }
 
+TEST(Access, AvatarRequiresBoundUidAndIssuedIdentifierFormat) {
+    const auto* body = R"({"uid":7,"icon":"media://avatar/avatar_0123456789abcdef0123456789abcdef"})";
+    EXPECT_EQ(Success, Check(7, 1037, body));
+    EXPECT_EQ(UidInvalid, Check(8, 1037, body));
+    EXPECT_EQ(UidInvalid, Check(0, 1037, body));
+    for (auto icon : {"", "avatar.png", "https://example.invalid/photo", "media://avatar/avatar_short",
+                      "media://avatar/avatar_0123456789abcdef0123456789abcde/",
+                      "media://avatar/avatar_0123456789abcdef0123456789abcdef0"}) {
+        Json::Value fields;
+        fields["uid"] = 7;
+        fields["icon"] = icon;
+        EXPECT_EQ(Error_Json, Authorize(7, 1037, fields, PrivatePeer));
+    }
+    EXPECT_EQ(Error_Json, Check(7, 1037, R"({"uid":7,"icon":true})"));
+}
+
 TEST(Access, ApprovalUsesBoundRecipientAndOnlyTheirOwnRemark) {
     const auto* body = R"({"fromuid":8,"touid":10,"remark":"球友"})";
     EXPECT_EQ(Success, Check(8, 1013, body));

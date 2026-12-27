@@ -18,6 +18,7 @@ struct UserInfo {
 };
 
 struct ProfileUpdate {
+	std::optional<std::string> icon;
 	std::optional<std::string> name;
 	std::optional<int> sex;
 	std::optional<std::string> lightchat_id;
