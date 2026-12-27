@@ -4,7 +4,7 @@
 
 前端单独使用 `python -B scripts/remote.py web`。在真实后端上做[双账号浏览器验收](WEB.md)时，使用 `python -B scripts/remote.py browser --config Release --tunnel`。
 
-[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、VerifyServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。单节点集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。[双节点验收](#双节点集成检查)使用 `cluster` 和 `browser --two-nodes`。
+[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、FileServer、VerifyServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。单节点集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。[双节点验收](#双节点集成检查)使用 `cluster` 和 `browser --two-nodes`。
 
 ## 从本机运行
 
@@ -15,7 +15,7 @@
 python -B scripts/remote.py test
 $LASTEXITCODE
 
-# 另行启动临时存储及四个服务，验证验证码、注册、重置密码、鉴权和成员权限
+# 另行启动临时存储及五个服务，验证验证码、注册、重置密码、头像、鉴权和成员权限
 python -B scripts/remote.py auth
 
 # 两个客户端互发、重试、更新已读、重连查历史，再用第三个账号验证权限
@@ -67,16 +67,25 @@ python -B scripts/remote.py logs --tail 30
 - 事务提交后，网关在 Redis 同时清除验证码标记和 `utoken_<uid>`。旧票据不能用于重新连接。已登录的连接仍在线，后续新登录沿用原来的换端下线流程。MySQL 与 Redis 之间没有跨库事务，进程中断或清理失败可能保留旧票据。重置与登录同时进行时没有保证二者的先后顺序。
 - `auth` 验证格式、过期、错码、错误 ID 和邮箱大小写差异。临时触发器拒绝更新后，用原码并发重试，仅一次成功。核对重放、旧票据和旧口令被拒绝，以及新口令登录后原有好友列表不变。重置后旧连接仍能收发心跳，新登录成功后旧连接收到 1021。网页操作见[忘记密码](WEB.md#忘记密码)。
 
+### 头像上传
+
+[FileServer](../server/FileServer/FileServer.cpp) 使用 `[FileServer]` 的 `Port` 监听回环地址，读取隔离的 `[Redis]` 配置。由启动脚本预先在服务私有目录创建 `avatars/`。只开放 `POST /avatar/upload`，内容类型为 `application/json`。
+
+- [上传字段](../server/FileServer/Avatar.cpp)沿用[旧版](LEGACY.md#更换头像样本)的空 `file_id`、`file_name=avatar.png` 和 `data`，另带 `uid` 和登录 `token`。先核对 Redis 登录票据，再解码 Base64。上传的是裁剪结果。按头像用途限制为 2 MiB、正方形且边长最多 512 像素。HTTP 正文限 Base64 上限加 1024 字节，超出时关闭连接。字段、编码或图片无效返回 400 和错误码 1，票据无效为 401 和 1010，图片越界为 413 和 5，存储故障为 500 和 4。
+- 用 libpng 解码后重新编码，服务端生成 `avatar_` 加 32 位小写十六进制随机编号，排他创建 PNG 文件。在 Redis 写入 `avatar_owner:<媒体地址>`，有效期一小时，供 [1037](WEBSOCKET.md) 核对上传者。成功响应有 `error=0`、`file_id`、`file_name`、重编码后的 `file_size` 和 `media_url`，不含磁盘路径。上传成功不会自动修改资料。
+- [聊天节点](../server/ChatServer/LogicSystem.cpp)核对身份和归属后按本人编号写入 `user.icon` 并刷新两份缓存。上传授权过期不影响已保存的地址。只在本轮临时目录保存文件，旧头像和未绑定的上传随环境回收，尚未安排长期存储和单独清理。
+- `auth` 用合成 PNG 验证错误票据、过期授权、尺寸与字节越界、头像目录缺失、资料写入失败和原地址重试，核对两份缓存和重新登录结果。
+
 ### 单节点集成检查
 
-[运行环境与鉴权脚本](../scripts/auth_checks.py) 使用[隔离存储依赖](STORAGE.md)，在项目根目录的 `.auth-*`、`.protocol-*`、`.websocket-*` 或 `.browser-*` 临时目录启动全新 MySQL、Redis、GateServer、StatusServer 和 ChatServer。鉴权与浏览器检查还会启动 VerifyServer 和隔离邮件接收器。它不读取或修改 `storage/`，也不把脚本、配置或凭证写入 `src/`。各服务从独立工作目录读取生成的 `config.ini`。HTTP 和 TCP 仅绑定 `127.0.0.1` 上的临时端口。数据库、Redis 和内部 gRPC 使用私有目录中的 Unix socket。
+[运行环境与鉴权脚本](../scripts/auth_checks.py) 使用[隔离存储依赖](STORAGE.md)，在项目根目录的 `.auth-*`、`.protocol-*`、`.websocket-*` 或 `.browser-*` 临时目录启动全新 MySQL、Redis、GateServer、StatusServer 和 ChatServer。鉴权与浏览器检查还会启动 FileServer、VerifyServer 和隔离邮件接收器。它不读取或修改 `storage/`，也不把脚本、配置或凭证写入 `src/`。各服务从独立工作目录读取生成的 `config.ini`。HTTP 和 TCP 仅绑定 `127.0.0.1` 上的临时端口。数据库、Redis 和内部 gRPC 使用私有目录中的 Unix socket。
 
 四套检查均使用合成账号，核对各服务进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
 
 - `auth` 用一条预置历史记录验证 HTTP 登录、节点分配、TCP 鉴权、成员权限和错误返回。拒绝写入后，消息和游标应保持不变。[用户查找](LEGACY.md#查找用户样本)用合成数据核对完整 ID 优先、编号回退、双向关系、公开字段和缓存。[好友申请检查](LEGACY.md#提交好友申请样本)验证目标、私有备注、重复提交、反向申请、已处理记录与失败重试。[同节点通知](LEGACY.md#在线好友申请通知样本)核对 1011 的公开字段、更新内容和接收方。第十一名申请人也能触发通知。拒绝申请和写库失败时不推送。[申请分页](WEBSOCKET.md#好友申请分页)核对登录身份、非法游标、十人首屏、第十一人、空尾页和私人字段隔离。[审批检查](LEGACY.md#通过好友申请样本)验证接收人身份、最新申请、重复通过、双向备注隔离、软删除恢复和超大头像的应答。[自动建聊检查](LEGACY.md#通过后自动建聊样本)核对 1014 和历史的方向、时间、正文及编号。分别模拟第二条关系、私聊和确认消息写入失败，确认整个事务回滚且能重试。在一次性库中短暂关闭成员排序约束，核对旧库反序私聊的复用，再恢复成员顺序和约束。另覆盖空验证消息、反向通过和读过的历史。双方在线时核对 1015 的投递方向、申请人备注和已读位置，审批回滚或重复通过时不发通知。[备注检查](../scripts/auth_checks.py)覆盖 255 字节边界、重复保存、单向关系和写入失败。[删除检查](LEGACY.md#删除联系人样本)验证失败后原关系不变、重复删除、两端列表和历史可见范围、已读限制、禁止继续发送及重新审批复用原私聊。[个人信息检查](LEGACY.md#个人信息样本)验证字段隔离、名字字节数、性别、写库失败、同值重试、两份 Redis 缓存和超大头像的应答。[修改 ID 检查](LEGACY.md#修改-lightchat-id-样本)覆盖格式、同值跳过写入、占用、间隔 364 和 365 天、同时修改三项、新旧缓存及查找。用于模拟存储错误的触发器只在本轮临时库中创建。
 - `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。另验证历史应答只向发送方补充客户端标识，以及三条长文本按帧容量分页后仍完整。旧版输入和预期见[单节点样本](LEGACY.md)。
 - `websocket` 验证[浏览器消息映射和节点选择](WEBSOCKET.md)，使用两个 WebSocket 客户端检查确认、推送和断开清理。
-- `browser` 在两个隔离的浏览器上下文中检查 React 登录、联系人和文本互发，延后首个 ACK 验证重试去重。刷新并重新登录后核对[历史分页和未读计数](WEB.md#历史与未读)，与 MySQL 逐条比对。断开单个浏览器连接后核对[重连和离线补拉](WEB.md#心跳与重连)。另在临时库中预置双向好友和两条旧消息。在界面验证[删除联系人](WEB.md#删除联系人)的取消、失败和成功，再分别从查找结果与资料页[重新申请](LEGACY.md#单方删除后重新申请样本)。通过后核对旧私聊、各自的备注、未读和继续收发。再从[个人信息](WEB.md#个人信息)更新名字、性别和 LightChat ID，检查好友重新打开资料、按新旧 ID 查找和本人重新登录。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。加上 `--check-idle` 时还会空闲 62 秒，检查两个账号的心跳和原连接。
+- `browser` 在两个隔离的浏览器上下文中检查 React 登录、联系人和文本互发，延后首个 ACK 验证重试去重。刷新并重新登录后核对[历史分页和未读计数](WEB.md#历史与未读)，与 MySQL 逐条比对。断开单个浏览器连接后核对[重连和离线补拉](WEB.md#心跳与重连)。另在临时库中预置双向好友和两条旧消息。在界面验证[删除联系人](WEB.md#删除联系人)的取消、失败和成功，再分别从查找结果与资料页[重新申请](LEGACY.md#单方删除后重新申请样本)。通过后核对旧私聊、各自的备注、未读和继续收发。再从[个人信息](WEB.md#个人信息)更新名字、性别和 LightChat ID，检查好友重新打开资料、按新旧 ID 查找和本人重新登录。另验证[头像更换](WEB.md#更换头像)的实际图片格式、裁剪范围、上传失败重试和重新登录后的地址。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。加上 `--check-idle` 时还会空闲 62 秒，检查两个账号的心跳和原连接。
 - 多次写入一个 TCP 帧或一次写入多个帧，操作系统仍可能重新分段。`StreamFrame` 单测在内存中遍历固定字节流的所有切分位置，并覆盖逐字节输入、合并输入、最大正文、残缺帧、非法帧头及连接隔离。真实连接另验证非法帧头触发断开。
 
 复验 Release 时，依次运行 `python -B scripts/remote.py test --config Release`、`python -B scripts/remote.py auth --config Release`、`python -B scripts/remote.py protocol --config Release` 和 `python -B scripts/remote.py websocket --config Release`。四条命令复用同一构建目录，每次集成检查都独立初始化数据。
@@ -182,7 +191,7 @@ export TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/cache"
 
 ### 准备后端依赖
 
-`wnds-server` 当前环境为 Ubuntu 24.04 amd64、GCC 11.5，项目私有目录 `deps/server/usr` 已准备好开发包、动态库和生成工具。使用同版本镜像在空目录复现时，可接着运行下面的命令。需要系统已有的运行库，如 OpenSSL、zlib 和 c-ares。网关依赖带 yescrypt 支持的 libxcrypt 和 `crypt.h`（Ubuntu 的 `libcrypt-dev`）。验证码服务还使用系统的 Linux `getrandom`、`curl/curl.h` 和支持 SMTP、Unix socket 的 `libcurl.so`。镜像可能清理旧版本，缺包或摘要不符时应停止并重新核实依赖。
+`wnds-server` 当前环境为 Ubuntu 24.04 amd64、GCC 11.5，项目私有目录 `deps/server/usr` 已准备好开发包、动态库和生成工具。使用同版本镜像在空目录复现时，可接着运行下面的命令。需要系统已有的运行库，如 OpenSSL、zlib 和 c-ares。网关依赖带 yescrypt 支持的 libxcrypt 和 `crypt.h`（Ubuntu 的 `libcrypt-dev`）。验证码和文件服务使用 Linux `getrandom`。验证码服务还需 `curl/curl.h` 和支持 SMTP、Unix socket 的 `libcurl.so`。镜像可能清理旧版本，缺包或摘要不符时应停止并重新核实依赖。
 
 ```bash
 (
@@ -210,7 +219,24 @@ export TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/cache"
 )
 ```
 
-[远端入口](../scripts/remote_runner.py) 为子进程设置 `LD_LIBRARY_PATH=$root/deps/server/usr/lib/x86_64-linux-gnu`，使用 `-DLIGHTCHAT_SERVERS=ON` 和 `-DCMAKE_PREFIX_PATH="$root/deps/gtest-1.14.0/usr;$root/deps/server/usr"`。`protoc` 和 `grpc_cpp_plugin` 将同一份 [message.proto](../proto/message.proto) 生成到构建目录的 `server/` 下。四个可执行文件也在该目录。
+FileServer 还使用系统的 zlib 开发文件和私有 libpng。当前环境已按下列包版本解包到 `deps/png/usr`，CMake 选用静态 `libpng.a`。新环境可在上述同一 Bash 会话中准备。
+
+```bash
+(
+    test ! -e deps/png
+    test ! -L deps/png
+    mkdir deps/png
+    cd deps/png
+    spec=libpng-dev=1.6.43-5ubuntu0.7
+    apt-get download "$spec"
+    pkg=libpng-dev_1.6.43-5ubuntu0.7_amd64.deb
+    sum=$(apt-cache show "$spec" | awk '/^SHA256:/ {print $2; exit}')
+    printf '%s  %s\n' "$sum" "$pkg" | sha256sum --check -
+    dpkg-deb -x "$pkg" .
+)
+```
+
+[远端入口](../scripts/remote_runner.py) 为子进程设置 `LD_LIBRARY_PATH=$root/deps/server/usr/lib/x86_64-linux-gnu`，使用 `-DLIGHTCHAT_SERVERS=ON` 和 `-DCMAKE_PREFIX_PATH="$root/deps/gtest-1.14.0/usr;$root/deps/server/usr;$root/deps/png/usr"`。`protoc` 和 `grpc_cpp_plugin` 将同一份 [message.proto](../proto/message.proto) 生成到构建目录的 `server/` 下。五个可执行文件也在该目录。
 
 ### 仅构建和验证帧库
 

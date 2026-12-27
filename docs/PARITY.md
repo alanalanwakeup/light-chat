@@ -1,16 +1,16 @@
 # LightChat 旧版功能对照
 
-**已恢复忘记密码后重置。** 隔离环境可用当前 LightChat ID 和邮箱验证码重置密码，返回登录后用新密码进入原账号。下一项是预览、裁剪并更换头像。
+**已恢复预览、裁剪并更换头像。** 保存后本人可立即看到新头像，重新登录能读到媒体地址。下一项是下载头像并展示本人和好友的图片。
 
 | 已恢复 | 待恢复 | 旧版部分实现 | 旧版界面占位 |
 | --- | --- | --- | --- |
-| 35 项 | 12 项 | 6 项 | 4 项 |
+| 36 项 | 11 项 | 6 项 | 4 项 |
 
-按模块查看　[首次私聊](#联系人与首次私聊) · [联系人资料](WEB.md#联系人资料) · [修改备注](WEB.md#修改好友备注) · [查找用户](WEB.md#查找用户) · [删除联系人](WEB.md#删除联系人) · [提交申请](WEB.md#提交好友申请) · [在线通知](WEB.md#在线好友申请通知) · [新的朋友](WEB.md#新的朋友) · [通过申请](WEB.md#通过好友申请) · [通过后自动建聊](WEB.md#通过后自动建聊) · [通过通知](WEB.md#在线通过通知) · [重新申请](WEB.md#单方删除后重新申请) · [个人信息](#本人资料) · [邮箱验证码](#邮箱验证码) · [注册](#注册) · [忘记密码](#忘记密码) · [头像和附件](#头像和附件) · [会话与桌面端](#会话体验与桌面端) · [验收顺序](#建议恢复顺序)
+按模块查看　[首次私聊](#联系人与首次私聊) · [联系人资料](WEB.md#联系人资料) · [修改备注](WEB.md#修改好友备注) · [查找用户](WEB.md#查找用户) · [删除联系人](WEB.md#删除联系人) · [提交申请](WEB.md#提交好友申请) · [在线通知](WEB.md#在线好友申请通知) · [新的朋友](WEB.md#新的朋友) · [通过申请](WEB.md#通过好友申请) · [通过后自动建聊](WEB.md#通过后自动建聊) · [通过通知](WEB.md#在线通过通知) · [重新申请](WEB.md#单方删除后重新申请) · [个人信息](#本人资料) · [邮箱验证码](#邮箱验证码) · [注册](#注册) · [忘记密码](#忘记密码) · [更换头像](#更换头像) · [头像和附件](#头像和附件) · [会话与桌面端](#会话体验与桌面端) · [验收顺序](#建议恢复顺序)
 
 ## 范围与读法
 
-对照旧仓库 `lightchat` 的 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。新版以本仓库 `ddfd77bd0a157ab4a0f6fe34d91ccac0d88c9044` 为初始基准，已更新至 M6.17。以用户实际能执行的操作为单位，沿 Qt 控件、信号与槽、请求、服务分发、存储或推送、客户端回显逐项核对。旧版结论来自静态审查，未启动旧服务或投递邮件。新版另有[协议样本](LEGACY.md)、[浏览器验收](WEB.md#双账号联调)和[回归记录](../README.md#从干净目录验收)。
+对照旧仓库 `lightchat` 的 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。新版以本仓库 `ddfd77bd0a157ab4a0f6fe34d91ccac0d88c9044` 为初始基准，已更新至 M6.18。以用户实际能执行的操作为单位，沿 Qt 控件、信号与槽、请求、服务分发、存储或推送、客户端回显逐项核对。旧版结论来自静态审查，未启动旧服务或投递邮件。新版另有[协议样本](LEGACY.md)、[浏览器验收](WEB.md#双账号联调)和[回归记录](../README.md#从干净目录验收)。
 
 - **A** 表示旧版已实现，新版已恢复。列出交互、时序或实现差异。
 - **B** 表示旧版已实现，新版尚未恢复。即使新版有部分代码，只要用户还不能完成该操作，就列在这里。
@@ -90,16 +90,21 @@ M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[�
 | --- | --- | --- | --- |
 | B20 | 忘记密码后重置 | `resetdialog.cpp:247` → `/reset_pwd` → `GateServer/LogicSystem.cpp:168`。字段 `user` 是 LightChat ID，先校验验证码，再核对 ID 与邮箱是否匹配，最后更新口令 | [重置表单](WEB.md#忘记密码)和[网关事务](BUILD.md#重置密码)已接入。身份不符和写库失败可重试，成功后清码并撤销旧票据。返回登录后用新口令进入原账号。见[固定样本](LEGACY.md#忘记密码样本) |
 
+### 更换头像
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B21 | 预览、裁剪并更换头像 | `userinfopage.cpp:339` 预览，`imagecropperdialog.h:36` 圆形选区输出方形 PNG。`fileclient.cpp:170` → `/avatar/upload` → `FileServer/LogicSystem.cpp:395`，再用 1037 保存返回的 `media://avatar/` 地址 | [裁剪窗口](WEB.md#更换头像)可拖动、缩放和取消。[文件服务](BUILD.md#头像上传)核对票据并生成编号，聊天节点核对归属后写库。保存成功后本人立即看到新图，重新登录保留地址。见[固定样本](LEGACY.md#更换头像样本) |
+
 ## B　旧版已实现，新版尚未恢复
 
 ### 头像和附件
 
 | 编号 | 操作 | 旧版依据 | 新版缺口 |
 | --- | --- | --- | --- |
-| B21 | 预览、裁剪并更换头像 | `userinfopage.cpp:339` 预览，选择图片并圆形裁剪，转 PNG。`fileclient.cpp:170` → `/avatar/upload` → `FileServer/LogicSystem.cpp:395`，再用 1037 保存返回的 `media://avatar/` 地址 | 缺裁剪、文件服务和资料更新 |
 | B22 | 展示本人和好友的真实头像 | `mediacache.cpp:75`、`ChatItemBase.cpp:67`。支持本地资源和 `/media/get` 下载，落盘缓存，缺图时有默认图 | [Avatar](../web/src/Avatar.tsx)识别 `icon` 中的五张内置图片，其他地址按用户编号回退，尚未接入头像下载 |
 | B23 | 选择多个附件、拖入文件、在输入框预览 | `chatpage.cpp:40`、`MessageTextEdit.cpp:80`、`MessageTextEdit.cpp:109`。插入缩略图或文件图标，可与文字一起提交。拖放依赖可解析的文件 URL | [工具栏](../web/src/Tools.tsx)文件按钮禁用，输入区只有纯文本和表情 |
-| B24 | 分块上传文件 | `fileclient.cpp:31`、`FileServer/LogicSystem.cpp:212`。POST `/file/upload/init` 取偏移，POST `/file/upload/chunk` 传 Base64 块。单文件 1 字节至 100 MiB，Qt 每块最多发送 16 KiB | 缺 HTTP 文件服务、任务管理、大小检查及上传进度 |
+| B24 | 分块上传文件 | `fileclient.cpp:31`、`FileServer/LogicSystem.cpp:212`。POST `/file/upload/init` 取偏移，POST `/file/upload/chunk` 传 Base64 块。单文件 1 字节至 100 MiB，Qt 每块最多发送 16 KiB | 缺文件分块接口、任务管理、大小检查及上传进度 |
 | B25 | 发文件和图片附件，在历史里显示文件气泡 | `chatpage.cpp:106`、`chatpage.cpp:686`。上传完成才通过 1017 发包含 `msg_type=file`、文件 ID、名称和大小的 JSON 字符串。`tcpmgr.cpp:7` 解析确认、推送和历史 | [历史和推送解析](../web/src/history.ts)只保留文本，[消息气泡](../web/src/App.tsx)直接显示文本，未识别附件 |
 | B26 | 下载收到的文件并另存为 | `chatpage.cpp:405`、`fileclient.cpp:122`、`FileServer/LogicSystem.cpp:349`。GET `/file/download/chunk` 按偏移读取，写入 `.part` 后改名 | 缺可下载气泡、保存位置选择、进度及失败提示 |
 | B27 | 在当前任务中暂停与继续 | `chatpage.cpp:425`、`chatpage.cpp:708`。上传重新询问服务端偏移，下载从任务记录的偏移继续。失败后有恢复操作 | 缺传输任务和暂停、恢复交互。跨重启边界见 C06 |
@@ -149,7 +154,7 @@ M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[�
 | 范围 | 旧版 | 新版 |
 | --- | --- | --- |
 | GateServer HTTP | `/user_login`、`/get_varifycode`、`/user_register`、`/reset_pwd`。另有开发用的 `/get_test`、`/test_procedure` | [业务路由](../server/GateServer/LogicSystem.cpp)已接 `/user_login`、`/get_varifycode`、`/user_register` 和 `/reset_pwd`，另有 WebSocket 升级。测试路由不列入恢复目标 |
-| FileServer HTTP | B21 至 B26 使用 5 个文件和头像接口，另有 `/health` | 尚无文件服务 |
+| FileServer HTTP | B21 至 B26 使用 5 个文件和头像接口，另有 `/health` | [FileServer](../server/FileServer/FileServer.cpp) 已接 `/avatar/upload`，下载与附件尚未接入 |
 | ChatServer TCP | `ChatServer/LogicSystem.cpp:238` 注册 17 种请求，其中 14 种能在 Qt 找到发送调用，另 3 种见 C04 | [聊天分发](../server/ChatServer/LogicSystem.cpp)与 [WebSocket 请求白名单](../server/GateServer/WebProtocol.cpp)均有 15 种。React 已接入 1005、1007、1009、1013、1017、1023、1025、1027、1029、1037、1039、1041、1043、1045 和新版扩展 1047 |
 | 主动推送 | 1011 申请、1015 通过、1019 文本、1021 下线 | [网关](../server/GateServer/WebProtocol.cpp)和[客户端](../web/src/channel.ts)已接 1011、1015、1019 和 1021 |
 | gRPC | 节点分配、验证码、跨节点申请、通过、文本和踢下线。`StatusService.Login` 有实现，聊天登录主路径直接查 Redis | 已接 `GetVarifyCode`、`GetChatServer`、`NotifyAddFriend`、`NotifyAuthFriend`、`NotifyTextChatMsg`、`NotifyKickUser`，保留 `StatusService.Login`。其余定义见 [message.proto](../proto/message.proto)，服务能力需核对实际注册与调用 |

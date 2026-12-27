@@ -15,7 +15,7 @@ LightChat V1 用两个测试账号验证私聊。React 页面通过 GateServer �
 python -B scripts/remote.py serve --fresh
 ```
 
-首次使用 `--fresh` 从空的 Release 构建目录编译。日常可用 `python -B scripts/remote.py serve` 复用默认 Release 构建目录。两种方式都会按锁文件构建前端、运行 Vitest，启动本轮独立的 MySQL、Redis、StatusServer、GateServer、VerifyServer、隔离邮件接收器、两个 ChatServer 和 Vite。无需运行 `storage.py prepare`。
+首次使用 `--fresh` 从空的 Release 构建目录编译。日常可用 `python -B scripts/remote.py serve` 复用默认 Release 构建目录。两种方式都会按锁文件构建前端、运行 Vitest，启动本轮独立的 MySQL、Redis、StatusServer、GateServer、FileServer、VerifyServer、隔离邮件接收器、两个 ChatServer 和 Vite。无需运行 `storage.py prepare`。
 
 1. 等终端出现「双节点已就绪」，把打印的 `http://127.0.0.1:端口` 分别放进两个浏览器窗口。保留运行命令的终端，地址只在本轮 SSH 转发期间有效。
 2. 在同一交互终端输入 `7` 并回车，查看 `seven@example.invalid` 的临时口令。在第一个窗口登录。再输入 `8` 并回车，用 `eight@example.invalid` 登录第二个窗口。仅使用本轮合成数据。终端会显示所选账号的明文口令，勿录屏或开启终端转录。输入或输出被重定向时不能查询口令。
@@ -54,15 +54,15 @@ if ($LASTEXITCODE -ne 0) { throw '远端回归失败，请查看运行编号和�
 | 7 | 双节点浏览器直连 | 29 | `python -B scripts/remote.py browser --config Release --two-nodes` |
 | 8 | 双节点浏览器经 SSH 转发，空闲 62 秒后验证心跳及重连 | 30 | `python -B scripts/remote.py browser --config Release --two-nodes --tunnel --check-idle` |
 
-表中为 V1 验收时的计数。当前鉴权检查还覆盖验证码与隔离邮件投递、注册事务和新账号登录、重置密码与旧登录票据失效、个人资料与缓存、用户查找、好友申请与在线通知、审批事务回滚、旧私聊复用、初始消息与未读、备注写入、单方删除及失败处理。浏览器检查在原有 15 条消息、已读、重试、刷新和断线补拉之外，还会核对查找用户、申请失败后重试、申请分页与待处理数、通过申请、修改备注和重新登录，并用第三个合成账号验证首次私聊、重复申请和在线通过通知。第四个合成账号用于核对单方删除后重新申请、旧私聊恢复、双方继续收发和好友公开资料刷新。双节点模式还会核对刷新和重连前后的实际节点路径。详见[双账号联调](docs/WEB.md#双账号联调)和[跨节点协议验收](docs/BUILD.md#双节点集成检查)。
+表中为 V1 验收时的计数。当前鉴权检查还覆盖验证码与隔离邮件投递、注册事务和新账号登录、重置密码与旧登录票据失效、[头像上传与归属](docs/BUILD.md#头像上传)、个人资料与缓存、用户查找、好友申请与在线通知、审批事务回滚、旧私聊复用、初始消息与未读、备注写入、单方删除及失败处理。浏览器检查在原有 15 条消息、已读、重试、刷新和断线补拉之外，还会核对查找用户、申请失败后重试、申请分页与待处理数、通过申请、修改备注和重新登录，并用第三个合成账号验证首次私聊、重复申请和在线通过通知。第四个合成账号用于核对单方删除后重新申请、旧私聊恢复、双方继续收发和好友公开资料刷新。双节点模式还会核对刷新和重连前后的实际节点路径。详见[双账号联调](docs/WEB.md#双账号联调)和[跨节点协议验收](docs/BUILD.md#双节点集成检查)。
 
 - 用 `python -B scripts/remote.py logs --tail 40` 查看最近一次运行。要定位某一轮，在 `logs` 后追加终端打印的运行编号。以原命令退出码和日志中的「本次运行退出码」为准。单测零用例、失败、跳过均不能算通过，详见[退出码](docs/BUILD.md#退出码)。
 - 单独运行 C++ 或前端单测可用 `python -B scripts/remote.py test --config Release` 或 `python -B scripts/remote.py web`。另用 `python -B scripts/check_sync_remote.py` 和 `python -B scripts/check_remote.py -v` 验证同步保护及构建入口的失败处理，两者使用临时项目。
 
 ## 使用范围
 
-- 登录后点齿轮，选择[个人信息](docs/WEB.md#个人信息)修改名字、性别和 [LightChat ID](docs/WEB.md#修改-lightchat-id)。ID 由 8 至 12 位小写字母或数字组成，修改后须等 365 天才能再改。好友重新打开资料时能看到更新，原有备注不变。头像暂时只读。
+- 登录后点齿轮，选择[个人信息](docs/WEB.md#个人信息)修改名字、性别和 [LightChat ID](docs/WEB.md#修改-lightchat-id)。ID 由 8 至 12 位小写字母或数字组成，修改后须等 365 天才能再改。好友重新打开资料时能看到更新，原有备注不变。点「头像」可[预览和换图](docs/WEB.md#更换头像)。只用合成图片。保存后本人立即看到新图，重新登录仅恢复地址，下载和好友展示待接入。
 - 在会话或联系人列表中可按 LightChat ID 或用户编号[查找用户](docs/WEB.md#查找用户)，向非好友[发送申请](docs/WEB.md#提交好友申请)。在线时可[收到申请通知](docs/WEB.md#在线好友申请通知)。展开联系人里的[新的朋友](docs/WEB.md#新的朋友)可查看申请详情和待处理数，也可以[通过好友申请](docs/WEB.md#通过好友申请)并设置自己的备注。通过后[自动建立或恢复私聊](docs/WEB.md#通过后自动建聊)，在线申请人会[收到通过通知](docs/WEB.md#在线通过通知)。[删除联系人](docs/WEB.md#删除联系人)仅隐藏本方私聊。之后可从资料页或查找结果[重新申请](docs/WEB.md#单方删除后重新申请)。可从联系人资料页[修改本方备注](docs/WEB.md#修改好友备注)、发起[首次私聊](docs/WEB.md#首次私聊)，也可继续已有对话。[旧版功能对照](docs/PARITY.md)按操作列出新旧版差异、源码依据和后续验收场景。
 - 当前只在单台主机的隔离测试环境使用。HTTP、WebSocket 和聊天 TCP 仅绑定回环地址，存储和内部 gRPC 走私有 Unix socket。注册和重置密码使用 yescrypt。预置合成账号在重置前直接比较口令。Redis 令牌无过期时间，内部 gRPC 和 WebSocket 未启用 TLS。不要对外开放或输入真实账号及消息。
 - 断线重连沿用原节点。刷新后需要重新登录，草稿和未确认消息只保存在内存。单条历史记录编码超过 32000 字节时返回 1013。StatusServer 每分配一次节点就预留一个名额。客户端没有连接时，名额可能保留到下次计数校准，校准周期为 60 秒。
-- 尚未验证跨主机运行、节点故障转移、存储中断、并发压力、长时间运行或其他浏览器及真机。媒体传输和桌面打包留待后续版本。
+- 尚未验证跨主机运行、节点故障转移、存储中断、并发压力、长时间运行或其他浏览器及真机。头像下载、附件传输和桌面打包留待后续版本。

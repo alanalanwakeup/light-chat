@@ -24,7 +24,7 @@ V1 之后按[邮箱验证码样本](#邮箱验证码样本)接回独立的 [Veri
 
 ## 构建和运行依赖
 
-- 四个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
+- 五个服务使用 C++ 线程、Boost.Asio、Boost.System 和配置读取。除 [FileServer](BUILD.md#头像上传) 外，其他四个服务还用到 gRPC。文件服务使用 Boost.Beast、libpng、zlib、JsonCpp 和 hiredis。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
 - 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为四个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。验证码服务另需 `curl/curl.h` 与支持 SMTP 的 libcurl。第三方头文件需能解析 `json/json.h`、`mysql_driver.h`、`cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
 - MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。[建表脚本](../sql/schema.sql) 包含 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。
 - 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Host/Port` 和 `StatusServer.Host/Port`。网关未指定 Host 时仅绑定回环地址。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。[双节点验收](BUILD.md#双节点集成检查)改用对端节的 `RPCSocket` 连接对方的 `SelfServer.RPCSocket`。每个进程的工作目录应独立于远端同步目录。
@@ -223,7 +223,7 @@ V1 之后按[邮箱验证码样本](#邮箱验证码样本)接回独立的 [Veri
 
 | 场景 | 固定输入 | 预期 |
 | --- | --- | --- |
-| 打开和取消 | 七号名字「七号」、性别 1、ID 为 `demoseven`。八号给七号备注「乙」 | 个人信息依次显示头像、名字、LightChat ID 和性别「男」。头像行高 82，图片 58 × 58，其他行高 56。名字或性别预填当前值，取消不发请求。新版从齿轮菜单进入，头像暂只展示，ID 见[修改样本](#修改-lightchat-id-样本) |
+| 打开和取消 | 七号名字「七号」、性别 1、ID 为 `demoseven`。八号给七号备注「乙」 | 个人信息依次显示头像、名字、LightChat ID 和性别「男」。头像行高 82，图片 58 × 58，其他行高 56。名字或性别预填当前值，取消不发请求。新版从齿轮菜单进入，换图见[更换头像样本](#更换头像样本)，ID 见[修改样本](#修改-lightchat-id-样本) |
 | 修改名字 | 输入「　晨光 🌙 」，1037 为 `{"uid":7,"name":"晨光 🌙"}` | 去掉首尾空白。1038 成功回显本人编号、名字、ID 和性别 1。本人菜单与消息署名同步更新，性别、头像、ID 和 ID 修改日期不变 |
 | 名字边界 | 空白、32 或 33 个英文字母、21 个「好」后加 1 或 2 个英文字母 | Qt 按 UTF-16 长度限制为 1 至 32。服务端限制为 1 至 64 个 UTF-8 字节，64 通过，65 返回 1001。新版页面同时检查两项，服务端另拒绝空白和多行名字 |
 | 修改性别 | 1037 为 `{"uid":7,"sex":2}`，随后改为 0 | 选项为未知 0、男 1、女 2，不能自行输入。1038 先返回女再返回未知，名字不变。0 不表示省略 |
@@ -278,6 +278,19 @@ V1 之后按[邮箱验证码样本](#邮箱验证码样本)接回独立的 [Veri
 | 校验 | 空白 ID、缺域名、5 或 16 位口令、包含空格、空验证码 | Qt 不提交。口令字符集与注册一致。新版沿用注册的邮箱与四位码校验，ID 按库列上限接受 1 至 20 个字符，兼容短 ID |
 | 验证顺序 | Redis 中没有 C、填错一位、C 正确却填 `sunny008` 或其他账号的 ID、更新失败 | 旧网关依次返回 1003、1004、1007、1008。保留原口令。新版同一事务核对当前 ID 和邮箱再更新，身份不符或写入失败时可在原有效期内重试 |
 | 成功 | 使用正确的标识、C 和 Q，再用相同 C 尝试改回 P | 成功后显示 5 秒倒计时，可主动返回登录。P 不可再登录，Q 可以。旧版回传口令和验证码且未清码。新版只回传状态、邮箱和 ID，清除已用码，重放返回 1003。与注册一致，第 5 秒返回，仅预填邮箱 |
+
+### 更换头像样本
+
+依据旧 Qt 的 `userinfopage.cpp:339`、`imagecropperdialog.h:35`、`imagecropperlabel.cpp:144`、`fileclient.cpp:170`、旧 `FileServer/LogicSystem.cpp:395` 和 `ChatServer/LogicSystem.cpp:1187` 推导。七号已登录，当前头像为内置图。先用合成图核对以下行为。
+
+| 场景 | 固定输入 | 预期结果 |
+| --- | --- | --- |
+| 预览和取消 | 点「头像」，依次试取消预览、取消选图、取消裁剪 | 预览区 220 × 220，提供「更换头像」和「取消」。取消不上传，不发 1037 |
+| 选图 | 600 × 400 图片，左半红、右半蓝，确认初始选区 | 可选 PNG、JPG、JPEG、BMP、WebP。600 × 400 画布上圆框居中，直径为短边的四分之三。初始左上角 (150, 50)，边长 300。可移动和拖角缩放。Qt 明确指定 `OutputShape::RECT`，输出 300 × 300 正方形 PNG，左右各占一半，四角保留 |
+| 上传 | 确认裁剪，向 `/avatar/upload` 提交空 `file_id`、`file_name=avatar.png` 和 Base64 编码的 PNG 数据 `data` | 预览裁后图，显示正在上传。旧服务解码为空或超过 100 MiB 分别返回 1、5。网络错误或空地址提示「头像上传失败」，不发 1037 |
+| 保存 | 上传成功返回 `media_url=media://avatar/avatar_example` | 发送 1037 `{"uid":7,"icon":"media://avatar/avatar_example"}`。1038 成功后本人资料和重新登录的 1006 都有此地址，名字、ID、性别不变。保存失败提示「资料保存失败」 |
+
+旧上传接口允许自定文件编号，旧 1037 仅检查头像字符串长度。新版的身份、文件归属和尺寸限制单独验证。下载与好友展示留到 B22。
 
 ### M2.2 权限回归基线
 
