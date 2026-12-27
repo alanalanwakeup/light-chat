@@ -12,6 +12,7 @@ public:
 	std::shared_ptr<UserInfo> GetUser(int uid);
 	ErrorCodes ApplyFriend(int from, int to, const std::string& message, const std::string& remark);
 	ErrorCodes ApproveFriend(int recipient, int applicant, const std::string& remark, FriendApproval& result);
+	bool GetApprovalNotice(const ApprovalRef& ref, FriendApproval& notice);
 	ErrorCodes SearchUser(int self_id, const std::string& key, SearchResult& result);
 	std::shared_ptr<ApplyInfo> LatestApplication(int from, int to);
 	bool GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, std::int64_t begin, int limit=10);

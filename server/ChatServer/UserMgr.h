@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 
+struct ApprovalRef;
 class CSession;
 class UserMgr: public Singleton<UserMgr>
 {
@@ -12,6 +13,7 @@ public:
 	~UserMgr();
 	std::shared_ptr<CSession> GetSession(int uid);
 	bool NotifyAddFriend(int from, int to);
+	bool NotifyAuthFriend(const ApprovalRef& ref);
 	std::size_t SessionCount();
 	void SetUserSession(int uid, std::shared_ptr<CSession> session);
 	void RmvUserSession(int uid, std::string session_id);

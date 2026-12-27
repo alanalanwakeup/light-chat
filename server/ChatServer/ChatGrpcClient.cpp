@@ -1,6 +1,7 @@
 #include <sstream>
 #include <vector>
 #include "ChatGrpcClient.h"
+#include "data.h"
 #include "ChatRpcAddress.h"
 #include "ConfigMgr.h"
 
@@ -45,6 +46,30 @@ void ChatGrpcClient::NotifyAddFriend(const std::string& node, int from, int to) 
 	context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
 	// 申请已经提交。通知失败时由下次登录补取，不自动重试。
 	stub->NotifyAddFriend(&context, request, &reply);
+}
+
+void ChatGrpcClient::NotifyAuthFriend(const std::string& node, const ApprovalRef& ref) {
+	auto peer = _pools.find(node);
+	if (peer == _pools.end()) return;
+	auto& pool = peer->second;
+	auto stub = pool->getConnection();
+	if (!stub) return;
+	Defer release([&]() { pool->returnConnection(std::move(stub)); });
+
+	message::AuthFriendReq request;
+	request.set_fromuid(ref.approver);
+	request.set_touid(ref.applicant);
+	// 沿用原 RPC 的消息编号和会话编号。备注、正文和时间均由接收节点读库。
+	for (const int id : {ref.introduction_id, ref.confirmation_id}) {
+		if (!id) continue;
+		auto* message = request.add_textmsgs();
+		message->set_thread_id(ref.thread_id);
+		message->set_msg_id(id);
+	}
+	message::AuthFriendRsp reply;
+	ClientContext context;
+	context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+	stub->NotifyAuthFriend(&context, request, &reply);
 }
 
 TextChatMsgRsp ChatGrpcClient::NotifyTextChatMsg(std::string server_ip,

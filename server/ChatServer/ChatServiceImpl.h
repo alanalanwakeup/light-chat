@@ -24,6 +24,9 @@ public:
 	Status NotifyAddFriend(ServerContext* context,
 		const message::AddFriendReq* request, message::AddFriendRsp* reply) override;
 
+	Status NotifyAuthFriend(ServerContext* context,
+		const message::AuthFriendReq* request, message::AuthFriendRsp* reply) override;
+
 	Status NotifyTextChatMsg(::grpc::ServerContext* context,
 		const TextChatMsgReq* request, TextChatMsgRsp* response) override;
 

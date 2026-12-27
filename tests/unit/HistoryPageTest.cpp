@@ -95,6 +95,28 @@ TEST(FriendApproval, OrdersInitialMessagesAndPreservesWireFormat) {
     }
 }
 
+TEST(FriendApproval, NoticeTargetsApplicantAndPreservesOriginalMessages) {
+    FriendApproval notice;
+    notice.thread_id = 12;
+    notice.peer.uid = 8;
+    notice.peer.name = "八号";
+    notice.peer.remark = "同桌";
+    notice.last_read_message_id = 40;
+    notice.messages = {{41, 12, 10, 8, "", "你好 🌙", "2000-01-01 00:00:00", 2},
+                       {42, 12, 8, 10, "", "We are friends now!", "2000-01-01 00:00:01", 2}};
+    Json::Value body;
+    std::istringstream(lightchat::EncodeApproval(notice, 10)) >> body;
+    EXPECT_FALSE(body.isMember("uid"));
+    EXPECT_FALSE(body.isMember("request_remark"));
+    EXPECT_EQ(8, body["fromuid"].asInt());
+    EXPECT_EQ(10, body["touid"].asInt());
+    EXPECT_EQ("同桌", body["remark"].asString());
+    EXPECT_EQ(40, body["last_read_message_id"].asInt());
+    EXPECT_EQ(10, body["chat_datas"][0]["sender"].asInt());
+    EXPECT_EQ(8, body["chat_datas"][1]["sender"].asInt());
+    EXPECT_EQ("2000-01-01 00:00:01", body["chat_datas"][1]["chat_time"].asString());
+}
+
 TEST(FriendApproval, EmptyLegacyApplicationOnlyAddsConfirmation) {
     FriendApproval result;
     result.peer.uid = 8;

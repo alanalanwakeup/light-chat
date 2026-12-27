@@ -44,7 +44,7 @@ TEST(WebProtocol, AcceptsRegisteredRequestsAndTheirReplies) {
 }
 
 TEST(WebProtocol, MapsRepliesAndUnsolicitedPushes) {
-    for (int id : {1006, 1011, 1018, 1019, 1021}) {
+    for (int id : {1006, 1011, 1015, 1018, 1019, 1021}) {
         const auto message = ToWeb(id, " {\"error\":0, \"texts\":[\"早上好\"]}\n");
         ASSERT_TRUE(message);
         Json::Value result;
@@ -62,6 +62,16 @@ TEST(WebProtocol, RemovesLegacyPrivateRemarksFromFriendNotice) {
     EXPECT_FALSE(result["body"].isMember("remark"));
     EXPECT_FALSE(result["body"].isMember("request_remark"));
     EXPECT_EQ(result["body"]["desc"].asString(), "你好");
+}
+
+TEST(WebProtocol, ApprovalKeepsOnlyTheApplicantsOwnRemark) {
+    const auto message = ToWeb(1015, R"({"fromuid":8,"touid":10,"remark":"同桌","request_remark":"其他"})");
+    Json::Value result;
+    ASSERT_TRUE(message && lightchat::ParseObject(*message, result));
+    EXPECT_EQ(8, result["body"]["fromuid"].asInt());
+    EXPECT_EQ(10, result["body"]["touid"].asInt());
+    EXPECT_EQ("同桌", result["body"]["remark"].asString());
+    EXPECT_FALSE(result["body"].isMember("request_remark"));
 }
 
 TEST(WebProtocol, RejectsBadReplies) {

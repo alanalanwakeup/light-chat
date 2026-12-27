@@ -26,11 +26,16 @@ std::string Encode(const Json::Value& body) {
 }
 }  // namespace
 
-std::string EncodeApproval(const FriendApproval& result) {
+std::string EncodeApproval(const FriendApproval& result, int applicant) {
     const auto& peer = result.peer;
     Json::Value body;
     body["error"] = ErrorCodes::Success;
-    body["uid"] = peer.uid;
+    if (applicant) {
+        body["fromuid"] = peer.uid;
+        body["touid"] = applicant;
+    } else {
+        body["uid"] = peer.uid;
+    }
     body["name"] = peer.name;
     body["lightchat_id"] = peer.lightchat_id;
     body["sex"] = peer.sex;

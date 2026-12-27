@@ -26,6 +26,8 @@ using message::TextChatData;
 using message::KickUserReq;
 using message::KickUserRsp;
 
+struct ApprovalRef;
+
 class ChatConPool {
 public:
 	ChatConPool(size_t poolSize, const std::string& address) : b_stop_(false) {
@@ -92,6 +94,7 @@ public:
 	}
 
 	void NotifyAddFriend(const std::string& node, int from, int to);
+	void NotifyAuthFriend(const std::string& node, const ApprovalRef& ref);
 	TextChatMsgRsp NotifyTextChatMsg(std::string server_ip, const TextChatMsgReq& req, const Json::Value& rtvalue);
 	KickUserRsp NotifyKickUser(std::string server_ip, const KickUserReq& req);
 private:

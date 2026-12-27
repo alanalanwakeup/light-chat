@@ -165,22 +165,6 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json
 	rtvalue["sex"] = user_info->sex;
 	rtvalue["icon"] = user_info->icon;
 
-	//获取好友列表
-	std::vector<std::shared_ptr<UserInfo>> friend_list;
-	GetFriendList(uid, friend_list);
-	for (auto& friend_ele : friend_list) {
-		Json::Value obj;
-		obj["name"] = friend_ele->name;
-		obj["uid"] = friend_ele->uid;
-		obj["icon"] = friend_ele->icon;
-		obj["lightchat_id"] = friend_ele->lightchat_id;
-		obj["sex"] = friend_ele->sex;
-		obj["desc"] = friend_ele->desc;
-		obj["remark"] = friend_ele->remark;
-		obj["relation_active"] = MysqlMgr::GetInstance()->IsFriendActiveBothWays(uid, friend_ele->uid);
-		rtvalue["friend_list"].append(obj);
-	}
-
 	auto server_name = ConfigMgr::Inst().GetValue("SelfServer", "Name");
 	{
 		//此处添加分布式锁，让该线程独占登录
@@ -240,6 +224,23 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json
 
 	}
 
+	// 先绑定再读取联系人。审批发生在登录期间时，快照或 1015 至少有一处能补上新好友。
+	if (rtvalue["error"].asInt() != Success) return;
+	//获取好友列表
+	std::vector<std::shared_ptr<UserInfo>> friend_list;
+	GetFriendList(uid, friend_list);
+	for (auto& friend_ele : friend_list) {
+		Json::Value obj;
+		obj["name"] = friend_ele->name;
+		obj["uid"] = friend_ele->uid;
+		obj["icon"] = friend_ele->icon;
+		obj["lightchat_id"] = friend_ele->lightchat_id;
+		obj["sex"] = friend_ele->sex;
+		obj["desc"] = friend_ele->desc;
+		obj["remark"] = friend_ele->remark;
+		obj["relation_active"] = MysqlMgr::GetInstance()->IsFriendActiveBothWays(uid, friend_ele->uid);
+		rtvalue["friend_list"].append(obj);
+	}
 	return;
 }
 
@@ -523,6 +524,17 @@ void LogicSystem::ApproveFriend(std::shared_ptr<CSession> session, int uid, cons
 		MysqlMgr::GetInstance()->ApproveFriend(uid, root["touid"].asInt(), remark, result);
 	if (error == Success) {
 		session->Send(lightchat::EncodeApproval(result), ID_AUTH_FRIEND_RSP);
+		const int applicant = result.peer.uid;
+		std::string node;
+		if (!RedisMgr::GetInstance()->Get(USERIPPREFIX + std::to_string(applicant), node)) return;
+		const ApprovalRef ref{uid, applicant, result.thread_id,
+			result.messages.size() == 2 ? result.messages.front().message_id : 0,
+			result.messages.back().message_id};
+		if (node == ConfigMgr::Inst()["SelfServer"]["Name"]) {
+			UserMgr::GetInstance()->NotifyAuthFriend(ref);
+		} else {
+			ChatGrpcClient::GetInstance()->NotifyAuthFriend(node, ref);
+		}
 		return;
 	}
 	Json::Value response;

@@ -24,6 +24,10 @@ ErrorCodes MysqlMgr::ApproveFriend(int recipient, int applicant, const std::stri
 	return _dao.ApproveFriend(recipient, applicant, remark, result);
 }
 
+bool MysqlMgr::GetApprovalNotice(const ApprovalRef& ref, FriendApproval& notice) {
+	return _dao.GetApprovalNotice(ref, notice);
+}
+
 std::shared_ptr<ApplyInfo> MysqlMgr::LatestApplication(int from, int to) {
 	if (from <= 0 || to <= 0 || from == to) return nullptr;
 	std::vector<std::shared_ptr<ApplyInfo>> entries;

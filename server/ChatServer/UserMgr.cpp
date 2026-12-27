@@ -1,6 +1,7 @@
 #include "UserMgr.h"
 #include "CSession.h"
 #include "Access.h"
+#include "HistoryPage.h"
 #include "MysqlMgr.h"
 #include "RedisMgr.h"
 
@@ -30,6 +31,16 @@ bool UserMgr::NotifyAddFriend(int from, int to) {
 	const auto session = GetSession(to);
 	if (!session || session->IsClosed() || session->GetUserId() != to) return false;
 	session->Send(notice.toStyledString(), ID_NOTIFY_ADD_FRIEND_REQ);
+	return true;
+}
+
+bool UserMgr::NotifyAuthFriend(const ApprovalRef& ref) {
+	if (!GetSession(ref.applicant)) return false;
+	FriendApproval notice;
+	if (!MysqlMgr::GetInstance()->GetApprovalNotice(ref, notice)) return false;
+	const auto session = GetSession(ref.applicant);
+	if (!session || session->IsClosed() || session->GetUserId() != ref.applicant) return false;
+	session->Send(lightchat::EncodeApproval(notice, ref.applicant), ID_NOTIFY_AUTH_FRIEND_REQ);
 	return true;
 }
 

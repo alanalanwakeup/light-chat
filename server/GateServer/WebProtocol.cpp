@@ -67,18 +67,18 @@ std::optional<std::string> ToTcp(const std::string& message) {
 }
 
 std::optional<std::string> ToWeb(std::uint16_t id, const std::string& body) {
-    // 已注册的应答编号等于请求编号加一，另有三种主动推送。
-    if (!IsRequest(id - 1) && id != ID_NOTIFY_ADD_FRIEND_REQ &&
+    // 已注册的应答编号等于请求编号加一，另有四种主动推送。
+    if (!IsRequest(id - 1) && id != ID_NOTIFY_ADD_FRIEND_REQ && id != ID_NOTIFY_AUTH_FRIEND_REQ &&
         id != ID_NOTIFY_TEXT_CHAT_MSG_REQ && id != ID_NOTIFY_OFF_LINE_REQ) {
         return std::nullopt;
     }
     Json::Value envelope;
     if (body.size() > frame::kMaxBodySize || !ReadObject(body, envelope["body"])) return std::nullopt;
-    if (id == ID_NOTIFY_ADD_FRIEND_REQ) {
-        // 兼容旧节点发出的两种备注字段，均只属于申请人。
+    // 1011 面向接收人，不带申请人的备注。1015 面向申请人，保留其本人的 remark。
+    if (id == ID_NOTIFY_ADD_FRIEND_REQ || id == ID_NOTIFY_AUTH_FRIEND_REQ) {
         envelope["body"].removeMember("request_remark");
-        envelope["body"].removeMember("remark");
     }
+    if (id == ID_NOTIFY_ADD_FRIEND_REQ) envelope["body"].removeMember("remark");
     envelope["id"] = id;
     auto message = Compact(envelope);
     if (message.size() > kMaxWebSize) return std::nullopt;

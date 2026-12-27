@@ -20,6 +20,22 @@ Status ChatServiceImpl::NotifyAddFriend(ServerContext* context,
 	return Status::OK;
 }
 
+Status ChatServiceImpl::NotifyAuthFriend(ServerContext* context,
+	const message::AuthFriendReq* request, message::AuthFriendRsp* reply) {
+	reply->set_fromuid(request->fromuid());
+	reply->set_touid(request->touid());
+	reply->set_error(FriendRelationInvalid);
+	const int count = request->textmsgs_size();
+	if (count != 1 && count != 2) return Status::OK;
+	const auto& first = request->textmsgs(0);
+	const auto& last = request->textmsgs(count - 1);
+	if (first.thread_id() != last.thread_id() || first.msg_id() <= 0) return Status::OK;
+	const ApprovalRef ref{request->fromuid(), request->touid(), last.thread_id(),
+		count == 2 ? first.msg_id() : 0, last.msg_id()};
+	reply->set_error(UserMgr::GetInstance()->NotifyAuthFriend(ref) ? Success : RPCFailed);
+	return Status::OK;
+}
+
 Status ChatServiceImpl::NotifyTextChatMsg(::grpc::ServerContext* context,
 	const TextChatMsgReq* request, TextChatMsgRsp* reply) {
 	//查找用户是否在本服务器

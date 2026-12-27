@@ -289,6 +289,67 @@ ErrorCodes MysqlDao::ApproveFriend(int recipient, int applicant, const std::stri
 	}
 }
 
+bool MysqlDao::GetApprovalNotice(const ApprovalRef& ref, FriendApproval& notice) {
+	if (ref.approver <= 0 || ref.applicant <= 0 || ref.approver == ref.applicant ||
+		ref.thread_id <= 0 || ref.introduction_id < 0 || ref.confirmation_id <= ref.introduction_id) return false;
+	auto con = pool_->getConnection();
+	if (!con) return false;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		// 一次查询核对最新申请、双向关系、会话成员和消息。只读取申请人一侧的备注和已读位置。
+		std::unique_ptr<sql::PreparedStatement> query(con->prepareStatement(R"(
+			SELECT u.name, u.lightchat_id, u.sex, u.icon, mine.remark, a.descs,
+			       COALESCE(rs.last_read_message_id, 0) AS last_read,
+			       m.message_id, m.sender_id, m.recv_id, m.content, m.created_at
+			FROM (SELECT from_uid, to_uid, descs, status FROM friend_apply
+			      WHERE from_uid=? AND to_uid=? ORDER BY id DESC LIMIT 1) a
+			JOIN user u ON u.uid=a.to_uid
+			JOIN friend mine ON mine.self_id=a.from_uid AND mine.friend_id=a.to_uid AND mine.status=1
+			JOIN friend peer ON peer.self_id=a.to_uid AND peer.friend_id=a.from_uid AND peer.status=1
+			JOIN private_chat p ON p.thread_id=? AND (
+			    (p.user1_id=a.from_uid AND p.user2_id=a.to_uid) OR (p.user2_id=a.from_uid AND p.user1_id=a.to_uid))
+			LEFT JOIN chat_thread_read_state rs ON rs.user_id=a.from_uid AND rs.thread_id=p.thread_id
+			JOIN chat_message m ON m.thread_id=p.thread_id AND m.message_id IN (?,?)
+			WHERE a.status=1 AND m.status=2 AND m.unique_id IS NULL ORDER BY m.message_id
+		)"));
+		query->setInt(1, ref.applicant);
+		query->setInt(2, ref.approver);
+		query->setInt(3, ref.thread_id);
+		query->setInt(4, ref.introduction_id);
+		query->setInt(5, ref.confirmation_id);
+		std::unique_ptr<sql::ResultSet> row(query->executeQuery());
+		if (!row->next()) return false;
+		auto& peer = notice.peer;
+		peer.uid = ref.approver;
+		peer.name = row->getString("name");
+		peer.lightchat_id = row->getString("lightchat_id");
+		peer.sex = row->getInt("sex");
+		peer.icon = row->getString("icon");
+		peer.remark = row->getString("remark");
+		if (peer.remark.empty()) return false;
+		notice.last_read_message_id = row->getInt("last_read");
+		notice.thread_id = ref.thread_id;
+		const std::string description = row->getString("descs");
+		if (description.empty() != (ref.introduction_id == 0)) return false;
+		// 通知的消息方向与 1014 相同。资料视角相反，不能拿通知的 peer 当作申请人。
+		notice.messages.clear();
+		do {
+			const bool intro = ref.introduction_id && notice.messages.empty();
+			const int id = intro ? ref.introduction_id : ref.confirmation_id;
+			const int sender = intro ? ref.applicant : ref.approver;
+			const int receiver = intro ? ref.approver : ref.applicant;
+			const std::string text = row->getString("content");
+			if (row->getInt("message_id") != id || row->getInt("sender_id") != sender ||
+				row->getInt("recv_id") != receiver || text != (intro ? description : "We are friends now!")) return false;
+			notice.messages.push_back({id, ref.thread_id, sender, receiver, "", text, row->getString("created_at"), 2});
+		} while (row->next());
+		return notice.messages.back().message_id == ref.confirmation_id;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return false;
+	}
+}
+
 bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, std::int64_t begin, int limit, int from) {
 	auto con = pool_->getConnection();
 	if (con == nullptr) {

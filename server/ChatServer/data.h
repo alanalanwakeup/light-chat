@@ -62,6 +62,15 @@ struct ChatMessage {
 	int status;
 };
 
+// 由审批事务返回的消息编号，供申请人所在节点核对已提交记录。
+struct ApprovalRef {
+    int approver;
+    int applicant;
+    int thread_id;
+    int introduction_id;  // 旧申请的验证消息为空时为 0
+    int confirmation_id;
+};
+
 struct FriendApproval {
     UserInfo peer;
     int thread_id = 0;
