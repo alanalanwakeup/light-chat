@@ -1,5 +1,7 @@
 # Linux 后端构建与测试
 
+从仓库根目录执行 `python -B scripts/remote.py serve` 可启动双节点环境手动联调，回车停止。执行 `python -B scripts/remote.py verify` 可在全新的 Release 构建目录中串行运行 CTest、前端构建、Vitest、隔离存储和所有业务验收。详见[启动和停止](../README.md#启动和停止双节点)及[全量回归](../README.md#从干净目录验收)。
+
 前端单独使用 `python -B scripts/remote.py web`。在真实后端上做[双账号浏览器验收](WEB.md)时，使用 `python -B scripts/remote.py browser --config Release --tunnel`。
 
 [CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。单节点集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。[双节点验收](#双节点集成检查)使用 `cluster` 和 `browser --two-nodes`。
@@ -37,7 +39,7 @@ python -B scripts/remote.py test --config Release --fresh
 python -B scripts/remote.py logs --tail 30
 ```
 
-`build`、`test`、`auth`、`protocol`、`websocket`、`cluster` 和 `browser` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。这些命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
+`build`、`test`、`auth`、`protocol`、`websocket`、`cluster`、`serve` 和 `browser` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。`serve` 固定使用 Release。这些命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
 
 ### 单节点集成检查
 

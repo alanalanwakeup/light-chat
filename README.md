@@ -1,0 +1,60 @@
+# LightChat
+
+LightChat V1 用两个测试账号验证私聊。React 页面通过 GateServer 登录并建立 WebSocket，GateServer 将消息转成原有 TCP 帧。StatusServer 按负载分配节点，两个 ChatServer 进程使用同一份程序和不同配置，经 gRPC 互相转发。MySQL 保存消息和已读位置，Redis 记录登录令牌、会话路由和节点计数。
+
+## 运行前准备
+
+在本机 Windows 仓库根目录打开 PowerShell，使用 Python 3.12、Git 和 OpenSSH。构建、存储、服务和自动化浏览器都运行在 `wnds-server` 的 `/home/light/experiments/lightchat/` 下。当前环境已备好依赖。
+
+1. 按[同步说明](docs/SYNC.md)配置已核实的 SSH 主机和身份。新环境还需按顺序准备 [CMake、GoogleTest 与后端依赖](docs/BUILD.md#手动准备和构建)、[MySQL 和 Redis](docs/STORAGE.md#在新的远端项目目录准备依赖)、[WebSocket 客户端](docs/WEBSOCKET.md#复验)、[Node.js、npm](docs/WEB.md#构建与测试)及 [Playwright 和 Chromium](docs/WEB.md#双账号联调)。
+2. 执行 `python -B scripts/sync_source.py --dry-run`，核对目标、磁盘余量和变更。实际运行会自动同步工作树内符合规则的文件，包括尚未提交的代码。远端需另留 20 GiB 空间。
+
+## 启动和停止双节点
+
+```powershell
+python -B scripts/remote.py serve --fresh
+```
+
+首次使用 `--fresh` 从空的 Release 构建目录编译。日常可用 `python -B scripts/remote.py serve` 复用默认 Release 构建目录。两种方式都会按锁文件构建前端、运行 Vitest，启动本轮独立的 MySQL、Redis、StatusServer、GateServer、两个 ChatServer 和 Vite。无需运行 `storage.py prepare`。
+
+1. 等终端出现「双节点已就绪」，把打印的 `http://127.0.0.1:端口` 分别放进两个浏览器窗口。保留运行命令的终端，地址只在本轮 SSH 转发期间有效。
+2. 在同一交互终端输入 `7` 并回车，查看 `seven@example.invalid` 的临时口令。在第一个窗口登录。再输入 `8` 并回车，用 `eight@example.invalid` 登录第二个窗口。仅使用本轮合成数据。终端会显示所选账号的明文口令，勿录屏或开启终端转录。输入或输出被重定向时不能查询口令。
+3. 七号看到「甲」，八号看到「乙」。按顺序登录时，首个账号分到 `node_a`，另一个分到 `node_b`。可在浏览器网络面板检查两条 WebSocket 路径 `/ws/node_a` 和 `/ws/node_b`。双方各发一条测试消息。刷新其中一页并重新登录，打开私聊应能恢复两条消息。
+4. **停止时在运行命令的终端直接按回车**，等待服务退出和本轮运行退出码。关闭网页只会断开对应会话。前台联调最长 60 分钟，控制管道关闭或到时也会结束。正常退出会停止本轮子进程和端口转发，删除临时账号、消息、配置和数据库，保留构建目录及运行日志。
+
+`serve` 和各测试命令共用同步锁，请先停服再启动另一轮构建或同步。查看日志不需要等锁。启动失败时先看运行日志和退出码，不要按进程名批量停止共享机器上的服务。
+
+## 从干净目录验收
+
+```powershell
+python -B -m unittest discover -s scripts -p 'test_*.py'
+if ($LASTEXITCODE -ne 0) { throw '本机脚本测试失败' }
+python -B scripts/remote.py verify
+if ($LASTEXITCODE -ne 0) { throw '远端回归失败，请查看运行编号和日志' }
+```
+
+`verify` 每次使用新的 `build/remote-release-<运行编号>`，持有同一份源码快照，先运行 CTest、前端类型检查、Vite 生产构建和 Vitest。随后按下表串行验收。每组使用新的临时存储，任一组失败即停止。自动验收结束后不需要手动停服。
+
+2026-12-27 在 Ubuntu 24.04 上复验，使用现有依赖和缓存，新建构建目录和数据目录。CTest 通过 62/62，Vitest 通过 78/78，均无跳过。下表列出各组业务检查的通过数。第 2 至 8 组还各自通过 8 项存储初始化检查。
+
+| 顺序 | 验收内容 | 通过数 | 单独复验命令 |
+| --- | --- | --- | --- |
+| 1 | 空库、约束、旧库升级与回滚 | 22 | `python -B scripts/storage.py check` |
+| 2 | 登录和私聊成员权限 | 36 | `python -B scripts/remote.py auth --config Release` |
+| 3 | TCP 收发、重试、已读和历史分页 | 46 | `python -B scripts/remote.py protocol --config Release` |
+| 4 | WebSocket 帧转换、连接隔离及空闲 62 秒后首次握手 | 25 | `python -B scripts/remote.py websocket --config Release --check-idle` |
+| 5 | 双节点分配、转发、离线补拉、重复登录和重连计数 | 64 | `python -B scripts/remote.py cluster --config Release` |
+| 6 | 单节点浏览器直连 | 27 | `python -B scripts/remote.py browser --config Release` |
+| 7 | 双节点浏览器直连 | 29 | `python -B scripts/remote.py browser --config Release --two-nodes` |
+| 8 | 双节点浏览器经 SSH 转发，空闲 62 秒后验证心跳及重连 | 30 | `python -B scripts/remote.py browser --config Release --two-nodes --tunnel --check-idle` |
+
+浏览器验收会实际登录、互发、重试、刷新、断线补拉，再核对 15 条历史与 MySQL 及双方的已读状态。双节点模式还会核对刷新和重连前后的实际节点路径。详见[双账号联调](docs/WEB.md#双账号联调)和[跨节点协议验收](docs/BUILD.md#双节点集成检查)。
+
+- 用 `python -B scripts/remote.py logs --tail 40` 查看最近一次运行。要定位某一轮，在 `logs` 后追加终端打印的运行编号。以原命令退出码和日志中的「本次运行退出码」为准。单测零用例、失败、跳过均不能算通过，详见[退出码](docs/BUILD.md#退出码)。
+- 单独运行 C++ 或前端单测可用 `python -B scripts/remote.py test --config Release` 或 `python -B scripts/remote.py web`。另用 `python -B scripts/check_sync_remote.py` 和 `python -B scripts/check_remote.py -v` 验证同步保护及构建入口的失败处理，两者使用临时项目。
+
+## 使用范围
+
+- 当前只在单台主机的隔离测试环境使用。HTTP、WebSocket 和聊天 TCP 仅绑定回环地址，存储和内部 gRPC 走私有 Unix socket。旧版直接比较密码，Redis 令牌无过期时间，内部 gRPC 和 WebSocket 未启用 TLS。不要对外开放或输入真实账号及消息。
+- 断线重连沿用原节点。刷新后需要重新登录，草稿和未确认消息只保存在内存。单条历史记录编码超过 32000 字节时返回 1013。StatusServer 每分配一次节点就预留一个名额。客户端没有连接时，名额可能保留到下次计数校准，校准周期为 60 秒。
+- 尚未验证跨主机运行、节点故障转移、存储中断、并发压力、长时间运行或其他浏览器及真机。注册、找回密码、好友关系编辑、媒体传输和桌面打包留待后续版本。

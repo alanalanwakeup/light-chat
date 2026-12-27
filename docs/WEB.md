@@ -48,6 +48,8 @@ $LASTEXITCODE
 
 ## 双账号联调
 
+手动试用可按[双节点启动说明](../README.md#启动和停止双节点)运行 `python -B scripts/remote.py serve`，在两个窗口登录，回到运行终端直接按回车停止。下面的浏览器自动化命令独立启动和回收测试环境，运行前请先停止手动联调。
+
 在本机仓库根目录运行以下命令。依赖[后端构建环境](BUILD.md)、[隔离存储](STORAGE.md)及远端私有的 Playwright。当前 `wnds-server` 已安装 Playwright 1.56.1 和 Chromium 141，安装目录为项目根目录下的 `deps/web-review/`，浏览器位于其中的 `browsers/`。
 
 ```powershell
