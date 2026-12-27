@@ -1,6 +1,7 @@
 """在一次性私有目录运行网关、状态服务和聊天节点。诊断输出只在内存里做泄漏检查。"""
 
 from contextlib import ExitStack, contextmanager
+import base64
 import http.client
 import json
 import os
@@ -11,6 +12,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import zlib
 
 
 HOST = "127.0.0.1"
@@ -75,13 +77,13 @@ def backend(bin_dir, db, name, config, ready, output, instance=None):
             raise RuntimeError(f"{name} 退出码 {proc.returncode}")
 
 
-def gateway(port, body, path="/user_login"):
+def gateway(port, body, path="/user_login", expected=200):
     client = http.client.HTTPConnection(HOST, port, timeout=12)
     try:
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         client.request("POST", path, data, {"Content-Type": "application/json"})
         response = client.getresponse()
-        if response.status != 200:
+        if response.status != expected:
             raise RuntimeError("HTTP 状态异常")
         return json.loads(response.read())
     finally:
@@ -244,7 +246,7 @@ def verify_services(db, bin_dir, log, options):
         elif action == "websocket":
             verify_websocket(db, gate, origin, probe, ticket, check, sensitive, options["check_idle"])
         else:
-            verify_auth(db, connect, ticket, check, gate, marker, sensitive)
+            verify_auth(db, connect, ticket, check, gate, file_port, marker, sensitive)
             verify_registration(db, gate, inbox, check, sensitive, connect)
             verify_password_reset(db, gate, inbox, check, sensitive, connect)
     if action in ("auth", "browser", "serve"):
@@ -458,7 +460,7 @@ def verify_password_reset(db, gate, inbox, check, sensitive, connect):
     check("新口令进入聊天后旧连接收到下线通知", response(active, 1021) == {"error": 0, "uid": 10})
 
 
-def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
+def verify_auth(db, connect, ticket, check, gate, file_port, marker, sensitive):
     email = "seven@example.invalid"
     client = connect()
     check("未登录不能查找用户", request(client, 1007, {"uid": "demoeight"}) == {"error": 1011})
@@ -517,6 +519,73 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
         SELECT COUNT(*) FROM chat_message WHERE thread_id=9;
         SELECT user_id,last_read_message_id FROM chat_thread_read_state WHERE thread_id=9 ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
+
+    verify_avatar(db, client, outsider, seven, file_port, connect, ticket, check, sensitive)
+
+
+def verify_avatar(db, client, other, login, port, connect, ticket, check, sensitive):
+    def png(width, height):
+        def chunk(tag, data):
+            return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+
+        header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+        pixels = (b"\0" + b"\xff\0\0" * width) * height
+        return base64.b64encode(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                                + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b"")).decode()
+
+    def upload(expected=200, **fields):
+        return gateway(port, {**login, "file_id": "", "file_name": "avatar.png", "data": image, **fields},
+                       "/avatar/upload", expected)
+
+    image = png(512, 512)
+    sensitive.append(image[:60])
+    directory = db.state / "FileServer" / "avatars"
+    check("头像上传要求当前账号的有效票据", upload(401, uid=8) == {"error": 1010}
+          and upload(401, token="invalid") == {"error": 1010} and upload(400, token="") == {"error": 1})
+    check("拒绝指定编号、错误文件名、无效编码、破损 PNG 和非正方形图片",
+          all(upload(400, **fields) == {"error": 1} for fields in (
+              {"file_id": "existing"}, {"file_name": "image.jpg"}, {"data": "!"}, {"data": "YQ=="},
+              {"data": png(10, 11)})))
+    check("头像尺寸和字节越界不写入文件", upload(413, data=png(513, 513)) == {"error": 5}
+          and upload(413, data=base64.b64encode(bytes(2 * 1024 * 1024 + 1)).decode()) == {"error": 5}
+          and not any(directory.iterdir()))
+    directory.rmdir()
+    check("头像目录不可用时上传失败", upload(500) == {"error": 4})
+    directory.mkdir(mode=0o700)
+    saved = upload()
+    file_id = saved.get("file_id", "")
+    url = "media://avatar/" + file_id
+    check("重试接受 512 像素 PNG，只返回文件信息和媒体地址",
+          re.fullmatch(r"avatar_[0-9a-f]{32}", file_id) and saved == {
+              "error": 0, "file_id": file_id, "media_url": url, "file_name": "avatar.png",
+              "file_size": (directory / (file_id + ".png")).stat().st_size}
+          and (directory / (file_id + ".png")).read_bytes()[:24].endswith(struct.pack(">II", 512, 512)))
+
+    def save(icon=url):
+        return request(client, 1037, {"uid": 7, "icon": icon})
+
+    check("头像不能跨账号保存，拒绝未签发的地址和其他字段",
+          request(other, 1037, {"uid": 10, "icon": url}) == {"error": 1011}
+          and request(client, 1037, {"uid": 10, "icon": url}) == {"error": 1011}
+          and request(client, 1037, {"uid": 7, "icon": url, "sex": 0}) == {"error": 1001}
+          and save("media://avatar/avatar_" + "0" * 32) == {"error": 1011})
+    db.sql("""CREATE TRIGGER reject_icon BEFORE UPDATE ON user FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("头像保存失败保留原资料", save() == {"error": 1014}
+          and db.sql("SELECT COUNT(*) FROM user WHERE uid=7 AND icon=''", "lightchat") == ["1"])
+    db.sql("DROP TRIGGER reject_icon", "lightchat")
+    result = save()
+    check("原地址重试成功，保留其他资料并刷新两份缓存",
+          result.get("error") == 0 and result.get("icon") == url and result.get("uid") == 7
+          and result.get("sex") == 2 and result.get("name") == "仅名字" and result.get("lightchat_id") == "newid007"
+          and db.sql("SELECT icon FROM user WHERE uid=7", "lightchat") == [url]
+          and all(json.loads("".join(db.redis("GET " + key)))["icon"] == url
+                  for key in ("ubaseinfo_7", "lightchatidinfo_newid007")))
+    db.redis("DEL avatar_owner:" + url)
+    check("授权过期不能重新绑定", save() == {"error": 1011})
+    fresh = ticket(7, "seven")
+    check("重新登录保留头像地址，旧票据不能再上传", request(connect(), 1005, fresh).get("icon") == url
+          and upload(401) == {"error": 1010} and len(list(directory.iterdir())) == 1)
 
 
 def verify_applications(db, seven, ten, connect, ticket, check, sensitive):
