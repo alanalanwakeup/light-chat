@@ -15,6 +15,7 @@ const page = { error: 0, uid: 7, threads: [thread], load_more: false, next_last_
 let socket: FakeSocket
 class FakeSocket {
   static CONNECTING = 0
+  static OPEN = 1
   readyState = 0
   onopen?: () => void
   onmessage?: (event: {data: string}) => void
@@ -167,7 +168,8 @@ describe('登录后的会话', () => {
     if (reason === 'offline') socket.reply(1021, { uid: 7 })
     if (reason === 'malformed') socket.onmessage?.({ data: '{' })
     await expect(result).rejects.toThrow()
-    expect(session.closed.aborted).toBe(true)
+    expect(session.closed.aborted).toBe(reason === 'offline' || reason === 'malformed')
     expect(socket.close).toHaveBeenCalledOnce()
+    session.close()
   })
 })

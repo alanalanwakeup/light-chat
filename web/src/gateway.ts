@@ -1,11 +1,6 @@
 import type { Account, ChatClient, Conversation, Session } from './client'
-
-type Body = Record<string, unknown>
-
-function object(value: unknown): Body {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
-  return value as Body
-}
+import { TextChat } from './messages'
+import { Channel, object, type Body } from './channel'
 
 function rows(value: unknown): Body[] {
   // 旧协议在没有记录时省略数组。
@@ -27,68 +22,6 @@ function profile(data: Body, useRemark = false): Account {
   return { id, name: remark || name || handle || `用户 ${id}`, handle }
 }
 
-type Pending = {
-  reply: number
-  resolve: (body: Body) => void
-  reject: () => void
-}
-
-// 旧协议没有请求序号。登录和会话分页串行进行，超时后关闭整条连接，避免迟到的响应串入新请求。
-class Channel {
-  private readonly lifetime = new AbortController()
-  private pending?: Pending
-  readonly closed = this.lifetime.signal
-
-  constructor(private socket: WebSocket) {
-    socket.onclose = socket.onerror = () => this.close()
-    socket.onmessage = event => {
-      try {
-        const { id, body } = object(JSON.parse(event.data))
-        if (id === 1019) return // 主动消息不属于当前请求的应答。
-        if (id === 1021 || !this.pending || id !== this.pending.reply) return this.close()
-        this.pending.resolve(object(body))
-      } catch {
-        this.close()
-      }
-    }
-  }
-
-  close() {
-    if (this.closed.aborted) return
-    this.lifetime.abort()
-    this.pending?.reject()
-    const socket = this.socket
-    socket.onopen = socket.onerror = socket.onclose = socket.onmessage = null
-    socket.close()
-  }
-
-  request(id: number, body: Body): Promise<Body> {
-    return new Promise((resolve, reject) => {
-      if (this.closed.aborted || this.pending) return reject(new Error())
-      const timer = window.setTimeout(() => this.close(), 15000)
-      const finish = () => {
-        window.clearTimeout(timer)
-        this.pending = undefined
-      }
-      this.pending = {
-        reply: id + 1,
-        resolve: data => { finish(); resolve(data) },
-        reject: () => { finish(); reject(new Error()) },
-      }
-      const send = () => {
-        this.socket.onopen = null
-        try {
-          this.socket.send(JSON.stringify({ id, body }))
-        } catch {
-          this.close()
-        }
-      }
-      if (this.socket.readyState === WebSocket.CONNECTING) this.socket.onopen = send
-      else send()
-    })
-  }
-}
-
 async function loadThreads(channel: Channel, uid: number, contacts: readonly Account[]) {
   const peers = new Map(contacts.map(person => [person.id, person]))
   const items: Conversation[] = []
@@ -105,7 +38,10 @@ async function loadThreads(channel: Channel, uid: number, contacts: readonly Acc
           (left !== uid && right !== uid)) throw new Error()
       const other = left === uid ? right : left
       const peer = peers.get(other) ?? { id: other, name: `用户 ${other}` }
-      items.push({ id, peer, messages: [], hasHistory: Number(row.latest_message_id) > 0 })
+      const latestId = row.latest_message_id === 0 ? 0 : positive(row.latest_message_id)
+      const unread = row.unread_count === 0 || row.unread_count === undefined ? 0 : positive(row.unread_count)
+      if (unread > latestId) throw new Error()
+      items.push({ id, peer, messages: [], hasHistory: latestId > 0, latestId, unread })
       cursor = id
     }
     if (!page.load_more) return items
@@ -113,21 +49,125 @@ async function loadThreads(channel: Channel, uid: number, contacts: readonly Acc
   }
 }
 
-function createSession(channel: Channel, uid: number, login: Body): Session {
-  if (login.error !== 0 || login.uid !== uid || channel.closed.aborted) throw new Error()
-  const account = profile(login)
-  const contacts = rows(login.friend_list).map(friend => profile(friend, true))
-  let loading: Promise<Conversation[]> | undefined
+const retryDelays = [1000, 2000, 4000, 8000, 16000]
+
+function identity(login: Body, uid: number) {
+  if (login.error !== 0 || login.uid !== uid) throw new Error()
   return {
-    account,
-    contacts,
-    closed: channel.closed,
-    close: () => channel.close(),
-    conversations() {
-      // React 严格模式可能在上次加载完成前重新订阅。
-      loading ??= loadThreads(channel, uid, contacts).finally(() => { loading = undefined })
-      return loading
+    account: profile(login),
+    contacts: rows(login.friend_list).map(friend => profile(friend, true)),
+  }
+}
+
+// 会话在短暂断线期间继续存在。每次连接拥有独立的请求、心跳和关闭信号。
+class OnlineSession implements Session {
+  private lifetime = new AbortController()
+  readonly closed = this.lifetime.signal
+  private listeners = new Set<() => void>()
+  private connected = true
+  private attempt = 0
+  private retryTimer?: number
+  private loading?: Promise<readonly Conversation[]>
+  readonly messaging: TextChat
+  account: Account
+  contacts: readonly Account[]
+
+  readonly connection = {
+    online: () => this.connected,
+    subscribe: (listener: () => void) => {
+      this.listeners.add(listener)
+      return () => this.listeners.delete(listener)
     },
+  }
+
+  constructor(private channel: Channel, private url: URL, private uid: number,
+              private ticket: string, login: Body) {
+    if (channel.closed.aborted) throw new Error()
+    const info = identity(login, uid)
+    this.account = info.account
+    this.contacts = info.contacts
+    this.messaging = new TextChat(uid, body => this.channel.send(1017, body), this.closed,
+      (id, body) => this.channel.request(id, body))
+    this.watch(channel)
+    this.start(channel)
+  }
+
+  private watch(channel: Channel) {
+    channel.closed.addEventListener('abort', () => {
+      if (this.closed.aborted || this.channel !== channel) return
+      if (channel.permanent) return this.close()
+      this.messaging.suspend()
+      this.setConnected(false)
+      this.schedule()
+    }, { once: true })
+  }
+
+  private setConnected(value: boolean) {
+    if (this.connected === value) return
+    this.connected = value
+    for (const listener of this.listeners) listener()
+  }
+
+  private start(channel: Channel) {
+    channel.onText = (id, body) => this.messaging.receive(id, body)
+    channel.startHeartbeat(this.uid)
+  }
+
+  private schedule() {
+    if (this.closed.aborted) return
+    if (this.attempt >= retryDelays.length) return this.close()
+    this.retryTimer = window.setTimeout(() => void this.reconnect(), retryDelays[this.attempt++])
+  }
+
+  private async reconnect() {
+    if (this.closed.aborted) return
+    let channel: Channel
+    try {
+      channel = new Channel(new WebSocket(this.url))
+    } catch {
+      return this.schedule()
+    }
+    this.channel = channel
+    this.watch(channel)
+    try {
+      const login = await channel.request(1005, { uid: this.uid, token: this.ticket })
+      if (channel.closed.aborted) return
+      if (login.error === 1002) return channel.close() // 节点暂时无法完成登录。
+      const info = identity(login, this.uid)
+      this.start(channel)
+      const items = await loadThreads(channel, this.uid, info.contacts)
+      if (channel.closed.aborted) return
+      this.account = info.account
+      this.contacts = info.contacts
+      this.attempt = 0
+      this.messaging.initialize(items)
+      this.setConnected(true)
+    } catch {
+      // 传输中断由 watch 处理。仍在线时的鉴权拒绝或异常数据不能自动重试。
+      if (!channel.closed.aborted) this.close()
+    }
+  }
+
+  conversations() {
+    if (this.messaging.current) return Promise.resolve(this.messaging.current)
+    if (!this.connected || this.closed.aborted) return Promise.reject(new Error())
+    const channel = this.channel
+    // React 严格模式可能在上次加载完成前重新订阅。
+    this.loading ??= loadThreads(channel, this.uid, this.contacts).then(items => {
+      if (channel.closed.aborted) throw new Error()
+      return this.messaging.initialize(items)
+    }).finally(() => { this.loading = undefined })
+    return this.loading
+  }
+
+  close() {
+    if (this.closed.aborted) return
+    window.clearTimeout(this.retryTimer)
+    this.connected = false
+    this.ticket = ''
+    this.listeners.clear()
+    this.lifetime.abort()
+    this.channel.close()
   }
 }
 
@@ -166,7 +206,7 @@ export const gateway: ChatClient = {
     signal.addEventListener('abort', close)
     try {
       const login = await channel.request(1005, { uid, token })
-      return createSession(channel, uid, login)
+      return new OnlineSession(channel, url, uid, token, login)
     } catch (error) {
       channel.close()
       throw error
