@@ -67,6 +67,64 @@ TEST(Registration, ValidatesBothEntriesLikeQt) {
     EXPECT_EQ(Success, ReadRegistration(body, input));
 }
 
+Json::Value ResetRequest() {
+    auto body = Request();
+    for (auto key : {"name", "confirm", "sex", "icon"}) body.removeMember(key);
+    body["user"] = "　sunny007 ";
+    return body;
+}
+
+TEST(PasswordReset, UsesTheCurrentHandleIncludingLeadingZeroesAndShortLegacyIds) {
+    PasswordReset input;
+    auto body = ResetRequest();
+    ASSERT_EQ(Success, ReadPasswordReset(body, input));
+    EXPECT_EQ("sunny007", input.handle);
+    EXPECT_EQ(body["email"].asString(), input.email);
+    for (auto handle : {"00000008", "demoten", "一二三四五六七八九十一二三四五六七八九十"}) {
+        body["user"] = handle;
+        EXPECT_EQ(Success, ReadPasswordReset(body, input));
+        EXPECT_EQ(handle, input.handle);
+    }
+}
+
+TEST(PasswordReset, RequiresExactlyFourStringsAndValidIdentityFields) {
+    PasswordReset input;
+    for (const auto& key : ResetRequest().getMemberNames()) {
+        auto body = ResetRequest();
+        body[key] = 1;
+        EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+        body.removeMember(key);
+        EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+    }
+    auto body = ResetRequest();
+    body["lightchat_id"] = body["user"];
+    EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+    body.removeMember("user");
+    EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+    for (auto handle : {"　", "first\nlast", "一二三四五六七八九十一二三四五六七八九十1"}) {
+        body = ResetRequest();
+        body["user"] = handle;
+        EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+    }
+    body = ResetRequest();
+    body["email"] = "bad";
+    EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+    body = ResetRequest();
+    body["varifycode"] = "0A3F";
+    EXPECT_EQ(Error_Json, ReadPasswordReset(body, input));
+}
+
+TEST(PasswordReset, RequiresOneNewPasswordWithRegistrationRules) {
+    PasswordReset input;
+    auto body = ResetRequest();
+    for (auto invalid : {std::string(5, 'a'), std::string(16, 'a'), std::string(6, ' '), std::string(6, '_')}) {
+        body["passwd"] = invalid;
+        EXPECT_EQ(PasswdErr, ReadPasswordReset(body, input));
+    }
+    body["passwd"] = std::string(6, 'A') + "!@#$%^&*.";
+    EXPECT_EQ(Success, ReadPasswordReset(body, input));
+}
+
 TEST(Registration, InitialIdsUseLowercaseLettersAndDigits) {
     std::mt19937 rng(42);
     for (int i = 0; i < 100; ++i) {

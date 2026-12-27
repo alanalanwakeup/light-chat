@@ -39,6 +39,8 @@ return 0
 )";
 
 constexpr char finish[] = R"(
+-- 即使原码恰好过期，重置成功也要撤销之前的登录票据。
+if KEYS[2] then redis.call('DEL', KEYS[2]) end
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 if ARGV[2] == '' then return redis.call('DEL', KEYS[1]) end
 redis.call('SET', KEYS[1], ARGV[2], 'KEEPTTL')
@@ -58,6 +60,21 @@ ErrorCodes ReadRegistration(const Json::Value& body, Registration& input) {
 
     if (!ValidPassword(input.password) || input.password != body["confirm"].asString()) return PasswdErr;
     return Success;
+}
+
+ErrorCodes ReadPasswordReset(const Json::Value& body, PasswordReset& input) {
+    if (!body.isObject() || body.size() != 4) return Error_Json;
+    for (auto key : {"user", "email", "passwd", "varifycode"})
+        if (!body[key].isString()) return Error_Json;
+    input = {FriendText(body["user"].asString()), body["email"].asString(),
+             body["passwd"].asString(), body["varifycode"].asString()};
+    if (input.handle.empty() || !verification::ValidEmail(input.email) ||
+        !verification::ValidCode(input.code)) return Error_Json;
+    // 旧 ID 可能短于新注册规则。按 VARCHAR(20) 的字符数限制，保留前导零。
+    int length = 0;
+    for (unsigned char ch : input.handle)
+        if ((ch & 0xc0) != 0x80 && ++length > 20) return Error_Json;
+    return ValidPassword(input.password) ? Success : PasswdErr;
 }
 
 std::string InitialHandle(std::mt19937& generator) {
@@ -88,7 +105,7 @@ bool CheckPassword(const std::string& input, const std::string& stored) {
 }
 
 ErrorCodes WithEmailCode(const std::string& email, const std::string& code,
-                         const std::function<ErrorCodes()>& save) {
+                         const std::function<AccountWrite()>& save) {
     try {
         static RedisConPool pool(5);
         auto* db = pool.getConnection();
@@ -105,9 +122,12 @@ ErrorCodes WithEmailCode(const std::string& email, const std::string& code,
         if (result->integer == VarifyCodeErr) return VarifyCodeErr;
         if (result->integer != 0) return RegistrationFailed;
 
-        const auto status = save();
-        auto* reply = redisCommand(db, "EVAL %s 1 %s %s %s", finish,
-                                   key.c_str(), marker.c_str(), status == Success ? "" : code.c_str());
+        const auto [status, revokeUid] = save();
+        auto* reply = status == Success && revokeUid > 0
+            ? redisCommand(db, "EVAL %s 2 %s utoken_%d %s %s", finish,
+                           key.c_str(), revokeUid, marker.c_str(), "")
+            : redisCommand(db, "EVAL %s 1 %s %s %s", finish,
+                           key.c_str(), marker.c_str(), status == Success ? "" : code.c_str());
         Reply done(static_cast<redisReply*>(reply), freeReplyObject);
         if (!done || done->type != REDIS_REPLY_INTEGER)
             std::cerr << "Email code cleanup failed" << std::endl;

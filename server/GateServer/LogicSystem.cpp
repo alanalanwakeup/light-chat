@@ -33,7 +33,7 @@ LogicSystem::LogicSystem() {
         if (error == Success) {
             UserInfo user{};
             error = lightchat::WithEmailCode(input.email, input.code, [&] {
-                return MysqlMgr::GetInstance()->Register(input, user);
+                return lightchat::AccountWrite{MysqlMgr::GetInstance()->Register(input, user)};
             });
             if (error == Success) {
                 result["uid"] = user.uid;
@@ -41,6 +41,27 @@ LogicSystem::LogicSystem() {
                 result["email"] = user.email;
                 result["lightchat_id"] = user.lightchat_id;
                 result["icon"] = input.icon;
+            }
+        }
+        result["error"] = error;
+        connection->_response.set(http::field::content_type, "application/json");
+        beast::ostream(connection->_response.body()) << result.toStyledString();
+        return true;
+    });
+
+    RegPost("/reset_pwd", [](std::shared_ptr<HttpConnection> connection) {
+        const auto body = beast::buffers_to_string(connection->_request.body().data());
+        Json::Value request, result;
+        lightchat::PasswordReset input;
+        auto error = lightchat::ParseObject(body, request)
+            ? lightchat::ReadPasswordReset(request, input) : Error_Json;
+        if (error == Success) {
+            error = lightchat::WithEmailCode(input.email, input.code, [&] {
+                return MysqlMgr::GetInstance()->ResetPassword(input);
+            });
+            if (error == Success) {
+                result["email"] = input.email;
+                result["lightchat_id"] = input.handle;
             }
         }
         result["error"] = error;

@@ -85,3 +85,33 @@ ErrorCodes MysqlDao::Register(const lightchat::Registration& input, UserInfo& us
     // 连接归还时统一回滚未提交的事务并恢复自动提交。
     return RegistrationFailed;
 }
+
+lightchat::AccountWrite MysqlDao::ResetPassword(const lightchat::PasswordReset& input) {
+    auto db = pool_->getConnection();
+    if (!db) return {PasswdUpFailed};
+    Defer release([&] { pool_->returnConnection(std::move(db)); });
+    try {
+        db->setAutoCommit(false);
+        // 唯一索引定位邮箱，逐字节核对两项，避免默认排序规则忽略大小写或重音。
+        std::unique_ptr<sql::PreparedStatement> find(db->prepareStatement(
+            "SELECT uid, email, lightchat_id FROM user WHERE email = ? FOR UPDATE"));
+        find->setString(1, input.email);
+        std::unique_ptr<sql::ResultSet> row(find->executeQuery());
+        if (!row->next() || input.email != row->getString("email").asStdString() ||
+            input.handle != row->getString("lightchat_id").asStdString()) return {EmailNotMatch};
+        const auto uid = row->getInt("uid");
+        if (uid <= 0) return {PasswdUpFailed};
+        const auto hash = lightchat::HashPassword(input.password);
+        if (hash.empty()) return {PasswdUpFailed};
+        std::unique_ptr<sql::PreparedStatement> update(db->prepareStatement(
+            "UPDATE user SET pwd = ? WHERE uid = ?"));
+        update->setString(1, hash);
+        update->setInt(2, uid);
+        if (update->executeUpdate() != 1) return {PasswdUpFailed};
+        db->commit();
+        return {Success, uid};
+    } catch (const sql::SQLException& error) {
+        std::cerr << "Password reset SQL error " << error.getErrorCode() << std::endl;
+        return {PasswdUpFailed};
+    }
+}

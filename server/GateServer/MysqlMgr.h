@@ -7,6 +7,7 @@ class MysqlMgr: public Singleton<MysqlMgr>
 public:
 	~MysqlMgr();
 
+	lightchat::AccountWrite ResetPassword(const lightchat::PasswordReset& input);
 	ErrorCodes Register(const lightchat::Registration& input, UserInfo& user);
 	bool CheckPwd(const std::string& email, const std::string& pwd, UserInfo& userInfo);
 private:
