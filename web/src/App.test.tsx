@@ -88,13 +88,15 @@ describe('登录', () => {
     expect(conversations).toHaveBeenCalledTimes(1)
   })
 
-  it('登录期间禁用两个入口，等待登录成功后再加载会话', async () => {
+  it('登录期间禁用其他入口，等待登录成功后再加载会话', async () => {
     const { enter, client, session, conversations, user } = setup()
     const login = deferred<Session>()
     client.login.mockReturnValue(login.promise)
     await enter()
     expect(await screen.findByRole('button', { name: '登录中…' })).toBeDisabled()
     expect(button('体验离线演示')).toBeDisabled()
+    expect(button('注册')).toBeDisabled()
+    expect(button('忘记密码')).toBeDisabled()
     await user.click(button('体验离线演示'))
     expect(client.login).toHaveBeenCalledTimes(1)
     expect(conversations).not.toHaveBeenCalled()
@@ -121,6 +123,268 @@ describe('登录', () => {
     await user.type(draft(), '预览')
     expect(button('发送消息')).toBeDisabled()
     expect(client.login).not.toHaveBeenCalled()
+  })
+})
+
+describe('提交注册', () => {
+  const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  const mail = 'signup@example.invalid'
+  const pass = 'a'.repeat(6)
+  function fill() {
+    const { client } = setup()
+    fireEvent.click(button('注册'))
+    change('名字', '　晨光 ')
+    change('邮箱', ' ' + mail + ' ')
+    change('密码', pass)
+    change('确认密码', pass)
+    change('验证码', ' 0a3f ')
+    return client
+  }
+
+  it('两处口令可独立显隐，输入错误时留在原页', () => {
+    const client = fill()
+    fireEvent.click(button('显示密码'))
+    expect(password()).toHaveAttribute('type', 'text')
+    expect(screen.getByLabelText('确认密码')).toHaveAttribute('type', 'password')
+    fireEvent.click(button('显示确认密码'))
+    expect(screen.getByLabelText('确认密码')).toHaveAttribute('type', 'text')
+    fireEvent.click(button('隐藏密码'))
+    expect(password()).toHaveAttribute('type', 'password')
+    for (const [field, bad, reason, valid] of [
+      ['名字', '　', '名字不能为空', '晨光'], ['名字', 'x'.repeat(33), '32', '晨光'],
+      ['邮箱', 'bad', '邮箱地址', mail], ['密码', pass.slice(1), '6 至 15', pass],
+      ['密码', pass.repeat(3), '6 至 15', pass], ['密码', pass + ' ', '仅支持', pass],
+      ['确认密码', pass + 'a', '不一致', pass], ['验证码', '0A3f', '四位', '0a3f'],
+    ]) {
+      change(field, bad)
+      fireEvent.click(button('确认注册'))
+      expect(screen.getByRole('alert')).toHaveTextContent(reason)
+      change(field, valid)
+    }
+    expect(client.register).not.toHaveBeenCalled()
+  })
+
+  it('阻止重复请求，倒计时五秒只带回邮箱', async () => {
+    const client = fill()
+    const pending = deferred<'created'>()
+    client.register.mockReturnValueOnce(pending.promise)
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(button('获取')) })
+      fireEvent.click(button('确认注册'))
+      expect(client.register).toHaveBeenCalledWith({
+        name: '晨光', email: mail, password: pass, confirm: pass, code: '0a3f',
+      }, expect.any(AbortSignal))
+      expect(button('确认注册')).toBeDisabled()
+      expect(button('返回登录')).toBeDisabled()
+      expect(email()).toBeDisabled()
+      fireEvent.click(button('确认注册'))
+      expect(client.register).toHaveBeenCalledOnce()
+      await act(async () => pending.resolve('created'))
+      expect(screen.getByRole('status')).toHaveTextContent('5 秒后返回登录')
+      act(() => vi.advanceTimersByTime(4999))
+      expect(screen.getByRole('status')).toHaveTextContent('1 秒后返回登录')
+      act(() => vi.advanceTimersByTime(1))
+      expect(email()).toHaveValue(mail)
+      expect(password()).toHaveValue('')
+      expect(client.login).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('错误或过期只清验证码，写库失败保留表单并可重试，提前返回取消计时', async () => {
+    const client = fill()
+    client.register.mockResolvedValueOnce('wrong').mockResolvedValueOnce('expired')
+      .mockResolvedValueOnce('duplicate').mockRejectedValueOnce(new Error('内部信息'))
+    for (const reason of ['验证码错误', '验证码已失效', '该邮箱已注册', '注册失败']) {
+      change('验证码', '0a3f')
+      await act(async () => { fireEvent.click(button('确认注册')) })
+      expect(screen.getByRole('alert')).toHaveTextContent(reason)
+      expect(screen.getByLabelText('验证码')).toHaveValue(reason.startsWith('验证码') ? '' : '0a3f')
+      expect(password()).toHaveValue(pass)
+    }
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(button('确认注册')) })
+      fireEvent.click(button('返回登录'))
+      expect(email()).toHaveValue(mail)
+      expect(password()).toHaveValue('')
+      fireEvent.click(button('忘记密码'))
+      act(() => vi.advanceTimersByTime(6000))
+      expect(screen.getByRole('heading')).toHaveTextContent('忘记密码')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe('忘记密码', () => {
+  const change = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  const mail = 'user@example.invalid'
+  const pass = 'b'.repeat(6)
+  function fill() {
+    const { client } = setup()
+    fireEvent.click(button('忘记密码'))
+    expect(screen.getByLabelText('LightChat ID')).toHaveFocus()
+    change('LightChat ID', ' sunny007　')
+    change('邮箱', ' ' + mail + ' ')
+    change('验证码', ' 0a3f ')
+    change('新密码', pass)
+    return client
+  }
+
+  it('只填一次新密码，可切换显隐，校验 ID、邮箱、验证码和原始口令', () => {
+    const client = fill()
+    expect(screen.queryByLabelText('确认密码')).toBeNull()
+    expect(screen.getByLabelText('新密码')).toHaveAttribute('type', 'password')
+    fireEvent.click(button('显示新密码'))
+    expect(screen.getByLabelText('新密码')).toHaveAttribute('type', 'text')
+    fireEvent.click(button('隐藏新密码'))
+    for (const [field, bad, reason, valid] of [
+      ['LightChat ID', '　', '不能为空', 'sunny007'], ['LightChat ID', '字'.repeat(21), '有效', 'sunny007'],
+      ['邮箱', 'bad', '邮箱地址', mail], ['验证码', '0A3F', '四位', '0a3f'],
+      ['新密码', pass.slice(1), '6 至 15', pass], ['新密码', pass.repeat(3), '6 至 15', pass],
+      ['新密码', pass + ' ', '仅支持', pass],
+    ]) {
+      change(field, bad)
+      fireEvent.click(button('确认'))
+      expect(screen.getByRole('alert')).toHaveTextContent(reason)
+      change(field, valid)
+    }
+    expect(client.resetPassword).not.toHaveBeenCalled()
+    expect(client.register).not.toHaveBeenCalled()
+  })
+
+  it('只发一次重置，五秒后返回登录，仅预填邮箱', async () => {
+    const client = fill()
+    const pending = deferred<'reset'>()
+    client.resetPassword.mockReturnValueOnce(pending.promise)
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(button('确认'))
+      expect(client.resetPassword).toHaveBeenCalledWith({
+        handle: 'sunny007', email: mail, password: pass, code: '0a3f',
+      }, expect.any(AbortSignal))
+      for (const title of ['确认', '获取', '返回登录']) expect(button(title)).toBeDisabled()
+      for (const label of ['LightChat ID', '邮箱', '新密码', '验证码']) expect(screen.getByLabelText(label)).toBeDisabled()
+      fireEvent.click(button('确认'))
+      expect(client.resetPassword).toHaveBeenCalledOnce()
+      await act(async () => pending.resolve('reset'))
+      expect(screen.getByRole('heading')).toHaveTextContent('重置成功')
+      act(() => vi.advanceTimersByTime(4999))
+      expect(screen.getByRole('status')).toHaveTextContent('1 秒后返回登录')
+      act(() => vi.advanceTimersByTime(1))
+      expect(email()).toHaveValue(mail)
+      expect(password()).toHaveValue('')
+      expect(client.login).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('错误或过期只清验证码，身份不匹配或更新失败保留表单，成功后可以立即返回', async () => {
+    const client = fill()
+    client.resetPassword.mockResolvedValueOnce('wrong').mockResolvedValueOnce('expired')
+      .mockResolvedValueOnce('identity').mockRejectedValueOnce(new Error('内部错误'))
+    for (const reason of ['验证码错误', '验证码已失效', 'LightChat ID 与邮箱不匹配', '重置密码失败']) {
+      change('验证码', '0a3f')
+      await act(async () => { fireEvent.click(button('确认')) })
+      expect(screen.getByRole('alert')).toHaveTextContent(reason)
+      expect(screen.getByLabelText('验证码')).toHaveValue(reason.startsWith('验证码') ? '' : '0a3f')
+      expect(screen.getByLabelText('新密码')).toHaveValue(pass)
+    }
+    await act(async () => { fireEvent.click(button('确认')) })
+    fireEvent.click(button('返回登录'))
+    expect(email()).toHaveValue(mail)
+    expect(password()).toHaveValue('')
+    fireEvent.click(button('忘记密码'))
+    expect(screen.getByLabelText('新密码')).toHaveValue('')
+    expect(screen.getByLabelText('验证码')).toHaveValue('')
+  })
+})
+
+describe('获取邮箱验证码', () => {
+  it.each(['注册', '忘记密码'])('%s 只发送合法邮箱，获取期间倒计时，修改邮箱清除原码', async entry => {
+    const { client } = setup()
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(button(entry))
+      for (const value of ['', 'bad', 'a..b@x.y', 'a@b.-c', 'a@b.c,d@e.f', 'a'.repeat(65) + '@x.y']) {
+        fireEvent.change(email(), { target: { value } })
+        fireEvent.click(button('获取'))
+        expect(screen.getByRole('alert')).toHaveTextContent('邮箱')
+        expect(button('获取')).toBeEnabled()
+      }
+      expect(client.requestCode).not.toHaveBeenCalled()
+      fireEvent.change(email(), { target: { value: ' test+1@example.invalid ' } })
+      await act(async () => { fireEvent.click(button('获取')) })
+      expect(client.requestCode).toHaveBeenCalledWith('test+1@example.invalid', expect.any(AbortSignal))
+      expect(screen.getByRole('status')).toHaveTextContent('验证码已发送到邮箱，请注意查收')
+      expect(button('10')).toBeDisabled()
+      fireEvent.click(button('10'))
+      act(() => vi.advanceTimersByTime(9999))
+      expect(button('1')).toBeDisabled()
+      act(() => vi.advanceTimersByTime(1))
+      expect(button('获取')).toBeEnabled()
+      expect(client.requestCode).toHaveBeenCalledOnce()
+      fireEvent.change(screen.getByLabelText('验证码'), { target: { value: '0001' } })
+      fireEvent.change(email(), { target: { value: 'other@example.invalid' } })
+      expect(screen.getByLabelText('验证码')).toHaveValue('')
+      expect(screen.queryByRole('status')).not.toBeInTheDocument()
+      expect(client.login).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('忘记密码页按回车仍获取验证码，不提交注册', async () => {
+    const { user, client } = setup()
+    await user.click(button('忘记密码'))
+    await user.type(email(), 'reset@example.invalid{Enter}')
+    expect(client.requestCode).toHaveBeenCalledOnce()
+    expect(client.resetPassword).not.toHaveBeenCalled()
+    expect(client.register).not.toHaveBeenCalled()
+  })
+
+  it('请求未完成时不能重复发送，返回登录中断请求并清空口令，迟到结果不影响另一页', async () => {
+    const { user, client } = setup()
+    const pending = deferred<'sent'>()
+    client.requestCode.mockReturnValueOnce(pending.promise)
+    fireEvent.change(email(), { target: { value: 'mail@example.invalid' } })
+    fireEvent.change(password(), { target: { value: 'temporary' } })
+    await user.click(button('注册'))
+    await user.click(button('获取'))
+    const signal = client.requestCode.mock.calls[0][1]
+    expect(email()).toBeDisabled()
+    await user.click(button('返回登录'))
+    expect(signal.aborted).toBe(true)
+    expect(password()).toHaveValue('')
+    await user.click(button('忘记密码'))
+    await act(async () => pending.resolve('sent'))
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(button('获取')).toBeEnabled()
+  })
+
+  it('投递失败只给出通用提示，冷却后可重试并处理服务端限频', async () => {
+    const { client } = setup()
+    client.requestCode.mockRejectedValueOnce(new Error('内部异常')).mockResolvedValueOnce('cooldown')
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(button('忘记密码'))
+      fireEvent.change(email(), { target: { value: 'test@example.invalid' } })
+      await act(async () => { fireEvent.click(button('获取')) })
+      expect(screen.getByRole('alert')).toHaveTextContent('验证码获取失败')
+      expect(screen.queryByText('内部异常')).not.toBeInTheDocument()
+      act(() => vi.advanceTimersByTime(10000))
+      await act(async () => { fireEvent.click(button('获取')) })
+      expect(screen.getByRole('alert')).toHaveTextContent('请稍后再试')
+      expect(button('10')).toBeDisabled()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 

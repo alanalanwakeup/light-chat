@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import type { Session, ChatClient, Credentials } from './client'
+import { EmailCode, type AccountAction } from './EmailCode'
 import { previewSession } from './preview'
 import picture from './qt/figure_mainwindow.jpg'
 
@@ -16,6 +17,7 @@ function validate({ email, password }: Credentials) {
 }
 
 export function Login({ client, notice, onLogin }: Props) {
+  const [action, setAction] = useState<AccountAction>()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [visible, setVisible] = useState(false)
@@ -53,6 +55,20 @@ export function Login({ client, notice, onLogin }: Props) {
     void submit({ email: email.trim(), password })
   }
 
+  function open(target: AccountAction) {
+    setPassword('')
+    setVisible(false)
+    setError(undefined)
+    setAction(target)
+  }
+
+  if (action) {
+    return <EmailCode client={client} action={action} initialEmail={email} back={address => {
+      if (address) setEmail(address)
+      setAction(undefined)
+    }} />
+  }
+
   return (
     <main className="login">
       <h1 className="sr-only">登录 LightChat</h1>
@@ -69,13 +85,15 @@ export function Login({ client, notice, onLogin }: Props) {
           <input id="password" type={visible ? 'text' : 'password'} autoComplete="off"
             value={password} onChange={e => setPassword(e.target.value)} disabled={pending} />
         </div>
-        <button type="button" className="visibility" onClick={() => setVisible(!visible)}>
-          {visible ? '隐藏密码' : '显示密码'}
-        </button>
+        <div className="login-options">
+          <button type="button" onClick={() => setVisible(!visible)}>{visible ? '隐藏密码' : '显示密码'}</button>
+          <button type="button" disabled={pending} onClick={() => open('忘记密码')}>忘记密码</button>
+        </div>
         <button type="submit" className="login-button" disabled={pending}>
           {pending ? '登录中…' : '登录'}
         </button>
-        <button type="button" className="login-button" disabled={pending} onClick={() => onLogin(previewSession())}>
+        <button type="button" className="login-button" disabled={pending} onClick={() => open('注册')}>注册</button>
+        <button type="button" className="login-demo" disabled={pending} onClick={() => onLogin(previewSession())}>
           体验离线演示
         </button>
       </form>

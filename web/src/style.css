@@ -48,8 +48,9 @@ input, textarea { min-width: 0; width: 100%; }
 .login-row label { flex: none; }
 .login-row label::after { content: '：'; }
 .login-row input { height: 30px; border: 1px solid #aaa; border-top-color: #888; padding: 0 4px; }
-.visibility { display: block; margin: 7px 0 14px auto; min-height: 20px; }
-.visibility:hover { color: #2a70f1; }
+.login-options { display: flex; justify-content: space-between; margin: 7px 0 12px 0; min-height: 20px; }
+.login-demo { display: block; margin: 9px auto 0; color: #666; }
+.login-options button:hover:enabled, .login-demo:hover:enabled { color: #2a70f1; }
 .login-button {
   display: block;
   width: 100px;
@@ -61,6 +62,19 @@ input, textarea { min-width: 0; width: 100%; }
 .login-button:hover:enabled { background: #e5f1fb; border-color: #0078d7; }
 .login-button:active:enabled { background: #cce4f7; }
 .login-button:disabled { color: #777; }
+
+.email-code { display: grid; align-content: center; }
+.email-code h1 { margin: 0 0 6px; font-size: 17px; text-align: center; font-weight: 500; }
+.email-code .login-row { margin: 10px 0; }
+.email-code label { width: 65px; white-space: nowrap; text-align: right; }
+.reset-password { width: min(100%, 354px); min-height: 538px; }
+.reset-password label { width: 96px; }
+.email-code .login-row button { width: 62px; flex: none; margin: 0; }
+.email-code .login-row .show-entry { width: 36px; }
+.email-code .show-entry:hover:enabled { color: #2a70f1; }
+.email-code button[type="submit"] { margin-top: 22px; }
+.email-code [role="status"] { color: #17753c; }
+.email-code p { margin: 16px 0 22px; color: #666; text-align: center; line-height: 1.6; }
 
 /* 三栏主窗口 */
 .inbox {
