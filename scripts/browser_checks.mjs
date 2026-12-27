@@ -1120,6 +1120,156 @@ async function verifyPasswordReset(page, { email, lightchat_id: handle }) {
   step(80)
 }
 
+async function verifyAvatar(page, registered, profiles, logins) {
+  const open = async () => {
+    await login(page, 'sample', input.reset)
+    await visible(page.getByText('暂无会话', { exact: true }))
+    await click(page, '账号设置')
+    await click(page, '个人信息')
+    await visible(button(page, '头像'))
+  }
+  const logout = async () => {
+    await click(page, '账号设置')
+    await click(page, '退出登录')
+    await visible(button(page, '登录'))
+  }
+  await open()
+  const initial = profiles.length
+  const portrait = page.locator('.portrait-row .avatar')
+  const original = await portrait.getAttribute('src')
+  const dialog = page.getByRole('dialog')
+  const select = async (name, mimeType, buffer) => {
+    const chooser = page.waitForEvent('filechooser')
+    await click(page, '更换头像')
+    await (await chooser).setFiles({ name, mimeType, buffer })
+  }
+  const images = await page.evaluate(() => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 600
+    canvas.height = 400
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#e36759'
+    ctx.fillRect(0, 0, 300, 400)
+    ctx.fillStyle = '#4386bd'
+    ctx.fillRect(300, 0, 300, 400)
+    return ['image/png', 'image/jpeg', 'image/webp'].map(type => canvas.toDataURL(type).split(',')[1])
+  })
+  let attempts = 0
+  const replies = []
+  page.on('response', response => {
+    if (new URL(response.url()).pathname === '/avatar/upload') replies.push(response)
+  })
+  await page.route('**/avatar/upload', async route => {
+    if (++attempts === 1) return route.fulfill({ status: 500, json: { error: 4 } })
+    return route.continue()
+  })
+  await click(page, '头像')
+  assert(await dialog.locator('.avatar').evaluate(el => el.offsetWidth === 220 && el.offsetHeight === 220))
+  assert.equal(await dialog.locator('.avatar').getAttribute('src'), original)
+  await click(page, '取消')
+  await click(page, '头像')
+  await select('bad.png', 'image/png', Buffer.from('sample'))
+  await visible(page.getByText('无法读取图片，请重新选择'))
+  await select('sample.png', 'image/png', Buffer.from(images[0], 'base64'))
+  const frame = page.getByRole('group', { name: '移动或缩放选区' })
+  await visible(frame)
+  const before = await frame.boundingBox()
+  const view = await dialog.locator('canvas').boundingBox()
+  assert.deepEqual(before, { x: view.x + 150, y: view.y + 50, width: 300, height: 300 })
+  await shot(page, 'avatar')
+  await page.mouse.move(before.x + 80, before.y + 80)
+  await page.mouse.down()
+  await page.mouse.move(before.x + 115, before.y + 95)
+  await page.mouse.up()
+  const moved = await frame.boundingBox()
+  assert.equal(moved.x, before.x + 35)
+  assert.equal(moved.y, before.y + 15)
+  await page.mouse.move(moved.x + 300, moved.y + 300)
+  await page.mouse.down()
+  await page.mouse.move(moved.x + 240, moved.y + 240)
+  await page.mouse.up()
+  assert.equal((await frame.boundingBox()).width, 240)
+  await frame.press('ArrowLeft')
+  assert.equal((await frame.boundingBox()).x, moved.x - 4)
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  // 一行两个像素的 24 位 BMP。每行按四字节对齐。
+  const bmp = Buffer.alloc(62)
+  bmp.write('BM')
+  bmp.writeUInt32LE(bmp.length, 2)
+  bmp.writeUInt32LE(54, 10)
+  bmp.writeUInt32LE(40, 14)
+  bmp.writeInt32LE(2, 18)
+  bmp.writeInt32LE(1, 22)
+  bmp.writeUInt16LE(1, 26)
+  bmp.writeUInt16LE(24, 28)
+  bmp.writeUInt32LE(8, 34)
+  bmp[56] = bmp[57] = 255
+  for (const [name, type, data] of [
+    ['test.BMP', 'image/bmp', bmp],
+    ['test.webp', 'image/webp', Buffer.from(images[2], 'base64')],
+    ['test.jpeg', 'image/jpeg', Buffer.from(images[1], 'base64')],
+  ]) {
+    await click(page, '头像')
+    await select(name, type, data)
+    await visible(frame)
+    await click(page, '取消')
+  }
+  assert.equal(attempts, 0)
+  assert.equal(profiles.length, initial)
+  step(81)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await click(page, '头像')
+  await select('sample.jpg', 'image/jpeg', Buffer.from(images[1], 'base64'))
+  await visible(frame)
+  assert(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth))
+  await shot(page, 'mobile-avatar')
+  await click(page, '确定')
+  await visible(page.getByText('头像上传失败，请重试'))
+  assert.equal(profiles.length, initial)
+  assert.equal(await portrait.getAttribute('src'), original)
+  const preview = await dialog.locator('.avatar').getAttribute('src')
+  assert(preview.startsWith('data:image/png;base64,'))
+  assert(await dialog.locator('.avatar').evaluate(async image => {
+    await image.decode()
+    const ctx = document.createElement('canvas').getContext('2d')
+    ctx.canvas.width = ctx.canvas.height = 300
+    ctx.drawImage(image, 0, 0)
+    const at = x => ctx.getImageData(x, 0, 1, 1).data
+    return image.naturalWidth === 300 && image.naturalHeight === 300 &&
+      [0, 143].every(x => at(x)[0] > 200 && at(x)[3] === 255) &&
+      [156, 299].every(x => at(x)[2] > 160 && at(x)[3] === 255)
+  }))
+  step(82)
+
+  await click(page, '重试')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.equal(attempts, 2)
+  const upload = await replies[1].json()
+  assert.equal(upload.error, 0)
+  assert.match(upload.media_url, /^media:\/\/avatar\/avatar_[0-9a-f]{32}$/)
+  assert.equal(profiles.length, initial + 1)
+  const saved = profiles.at(-1)
+  assert.equal(saved.uid, registered.uid)
+  assert.equal(saved.icon, upload.media_url)
+  assert.equal(saved.error, 0)
+  assert.equal(await portrait.getAttribute('src'), preview)
+  assert.equal(await page.locator('.sidebar .avatar').getAttribute('src'), preview)
+  await click(page, '头像')
+  assert.equal(await dialog.locator('.avatar').getAttribute('src'), preview)
+  await click(page, '取消')
+  step(83)
+
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await logout()
+  await open()
+  assert.equal(logins.at(-1), upload.media_url)
+  assert.deepEqual(await page.locator('.info-row bdi').allTextContents(), ['新朋友', registered.lightchat_id, '未知'])
+  await logout()
+  step(84)
+}
+
 async function check(browser) {
   const options = { viewport: { width: 1280, height: 800 }, locale: 'zh-CN' }
   const [left, right] = await Promise.all([browser.newPage(options), browser.newPage(options)])
@@ -1130,6 +1280,7 @@ async function check(browser) {
   const approvals = []
   const deletions = []
   const profiles = []
+  const loginIcons = []
   const accepted = []
   const histories = new Map()
   const requests = []
@@ -1144,6 +1295,7 @@ async function check(browser) {
       if (id === 1011) requests.push(body)
       if (id === 1014) approvals.push(body)
       if (id === 1044) deletions.push(body)
+      if (id === 1006 && body.error === 0) loginIcons.push(body.icon)
       if (id === 1038) profiles.push(body)
       if (id === 1030 && approvals.at(-1)?.thread_id === body.thread_id && body.chat_datas) {
         histories.set(body.thread_id, body.chat_datas)
@@ -1458,8 +1610,9 @@ async function check(browser) {
   await verifyOwnProfile(left, right, profiles)
   const registered = await verifyRegistration(left, right)
   await verifyPasswordReset(left, registered)
+  await verifyAvatar(left, registered, profiles, loginIcons)
   assert.equal(errors, 0)
-  step(81)
+  step(85)
 }
 
 let browser

@@ -85,6 +85,10 @@ BROWSER_STEPS = [
     "重置表单核对 ID 和新密码，窄屏可收码并切换显隐",
     "身份不匹配保留表单，改正后回车重置并主动返回登录",
     "旧口令被拒绝，新口令可登录，名字与 ID 保持不变",
+    "头像预览、坏图、五种扩展名、拖动、缩放和取消均不上传",
+    "窄屏 JPEG 转方形 PNG，四角保留，上传失败不修改本人头像",
+    "重试只保存一次，资料、侧栏和预览立即显示新头像",
+    "重新登录后头像地址、名字、ID 和性别保持一致",
     "浏览器无页面异常",
 ]
 
@@ -256,6 +260,9 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     registered = db.sql("SELECT uid FROM user WHERE email='sample@example.invalid' AND name='新朋友'", "lightchat")
     check("浏览器注册只写入一位新用户", len(registered) == 1 and registered[0].isdigit())
     uid = registered[0]
+    icon = db.sql(f"SELECT icon FROM user WHERE uid={uid}", "lightchat")[0]
+    check("浏览器更新的头像地址和保存的唯一 PNG 文件一致",
+          [f"media://avatar/{p.stem}" for p in (db.state / "FileServer" / "avatars").glob("*.png")] == [icon])
     sensitive.extend(value for value in db.redis(f"GET utoken_{uid}\nGET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
     deadline = time.monotonic() + 8
     while db.redis(f"EXISTS usession_{uid} uip_{uid} usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
