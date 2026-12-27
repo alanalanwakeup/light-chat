@@ -4,7 +4,7 @@
 
 前端单独使用 `python -B scripts/remote.py web`。在真实后端上做[双账号浏览器验收](WEB.md)时，使用 `python -B scripts/remote.py browser --config Release --tunnel`。
 
-[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。单节点集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。[双节点验收](#双节点集成检查)使用 `cluster` 和 `browser --two-nodes`。
+[CMake](../CMakeLists.txt) 使用 C++17。直接配置时默认构建 TCP 帧库及测试，远端入口额外开启 `LIGHTCHAT_SERVERS`，构建 [GateServer、VerifyServer、StatusServer 和 ChatServer](../server/CMakeLists.txt) 及鉴权和 WebSocket 协议单测。CTest 需要 GoogleTest 1.12 以上，所有单测均可离线运行。单节点集成测试使用 `auth`、`protocol`、[`websocket`](WEBSOCKET.md) 和 `browser`。[双节点验收](#双节点集成检查)使用 `cluster` 和 `browser --two-nodes`。
 
 ## 从本机运行
 
@@ -15,7 +15,7 @@
 python -B scripts/remote.py test
 $LASTEXITCODE
 
-# 另行启动临时存储及三个服务，验证鉴权和成员权限
+# 另行启动临时存储及四个服务，验证验证码、注册、重置密码、鉴权和成员权限
 python -B scripts/remote.py auth
 
 # 两个客户端互发、重试、更新已读、重连查历史，再用第三个账号验证权限
@@ -41,11 +41,37 @@ python -B scripts/remote.py logs --tail 30
 
 `build`、`test`、`auth`、`protocol`、`websocket`、`cluster`、`serve` 和 `browser` 都先同步工作树，包含符合规则的未提交改动。远端再次核对源码摘要，持有同步锁直到命令结束。默认复用 `build/remote-debug`，传入 `--config Release` 时复用 `build/remote-release`。`serve` 固定使用 Release。这些命令都支持 `--fresh`，它创建带运行编号的新目录，保留已有目录。并行编译限制为两个任务。
 
+### 验证码服务
+
+[网关](../server/GateServer/LogicSystem.cpp)保留旧路径 `POST /get_varifycode`，只接受 `email` 字符串。完整地址最长 254 个 ASCII 字符，本地部分限 1 至 64 个字母、数字或 `._+-`，点不能连续或位于首尾。域名至少两段，每段 1 至 63 个字母、数字或连字符，首尾不能是连字符。两端校验规则见[前端](../web/src/client.ts)和[服务端](../server/common/Verification.h)。不查询账号是否存在。
+
+[RPC 客户端](../server/GateServer/VerifyGrpcClient.cpp)和独立的 [VerifyServer](../server/VerifyServer/VerifyServer.cpp)共用 `[VerifyServer]` 的 `Socket`，通过私有 Unix socket 调用 `VarifyService.GetVarifyCode`，超时 8 秒。验证码服务读取 `[Redis]` 的 `Socket`、`Passwd` 和 `[Mail]` 的 `Socket`、`From`。[邮件客户端](../server/VerifyServer/Mail.cpp)通过 libcurl 连接指定的本机 SMTP 中继，超时 4 秒。运行脚本只配置临时目录内的[隔离接收器](../scripts/mail_checks.py)，不转发，不保存邮件正文。
+
+- 同一邮箱用 `mail_wait:<邮箱>` 加 10 秒冷却，投递失败也保留冷却。首次收到 SMTP 确认后用 `SET NX EX` 写入 `code_<邮箱>`，600 秒自动失效。有效期内重发不延长过期时间。生成的四位小写十六进制码沿用旧格式，仅用于隔离联调。[提交注册](#注册与登录)和[重置密码](#重置密码)共用验证码，任一操作成功后原码失效。
+- 无效请求返回 `error=1001`。其余响应只带 `email` 和 `error`，成功为 0，存储失败为 1，投递失败为 2，冷却中为 3，RPC 失败为 1002。HTTP 和 gRPC 响应都不带验证码。邮件投递和 Redis 写入分属两步，邮件被接收后写库失败仍会返回失败。
+- `auth` 验证错误输入、首次拒收、正常投递、限频、重发、重发拒收、过期与 Redis 读取异常。仅在本轮隔离库中缩短有效期。浏览器检查实际等待 10 秒，并核对[两个页面的结果](WEB.md#邮箱验证码)。
+
+### 注册与登录
+
+[网关](../server/GateServer/Registration.cpp)和 VerifyServer 共用隔离库的 `[Redis]` 配置。网关还使用 `[Mysql]`。预置测试账号在重置前直接比较生成的口令。注册或重置时用 libxcrypt 的 `crypt_gensalt_rn` 和 `crypt_r` 创建 yescrypt 哈希，登录时按保存的格式验证。未迁移旧 Qt 的口令。
+
+- `POST /user_register` 只接受[注册样本](LEGACY.md#注册样本)的七个字段。名字为单行，最长 64 个 UTF-8 字节，头像限五个内置路径。成功只返回 `error=0`、`uid`、`lightchat_id`、`name`、`email` 和 `icon`。失败只返回 `error`。字段错误为 1001，验证码失效为 1003，错误为 1004，邮箱重复为 1005，口令不合规或不一致为 1006，服务异常为 1012。
+- Redis 在同一脚本中校验验证码和剩余有效期。错误次数按邮箱记录，与验证码同时到期。第五次错误直接作废。正确后暂用本次请求的随机标记替换原码，保留过期点，其他请求不能使用同一码。
+- [注册事务](../server/GateServer/MysqlDao.cpp)写入性别 0、空介绍与头像，使用同一连接的 `LAST_INSERT_ID()` 取得编号。邮箱或 ID 重复由唯一索引裁定。随机 ID 冲突时重新生成，最多尝试 16 次。提交后只删除本次标记，写库失败则在原过期点前恢复原码。若进程中断或 Redis 清理失败，标记可能保留至过期，不能用来注册。
+- `auth` 使用临时触发器验证写库失败、原码重试和 ID 碰撞。另验证重复邮箱、并发提交同一码、不同账号相同口令的哈希不同、登录和空会话。只用合成输入，浏览器流程见[双账号联调](WEB.md#双账号联调)。
+
+### 重置密码
+
+- `POST /reset_pwd` 只接受四个字符串字段。按[旧版表单](LEGACY.md#忘记密码样本)，`user` 是当前 LightChat ID，保留前导零，按库列上限接受 1 至 20 个字符。`email`、`passwd`、`varifycode` 与注册共用校验。成功返回 `error=0`、`email` 和 `lightchat_id`。失败仅返回 `error`。沿用 1001、1003、1004、1006 和 1012，身份不符返回 1007，更新失败返回 1008。
+- 验证码正确后，[网关](../server/GateServer/MysqlDao.cpp)按邮箱查询并锁住账号行，逐字节比对邮箱和当前 ID，按 uid 更新口令哈希。身份不符或写入失败时恢复原码，保留原到期时间和原登录票据。
+- 事务提交后，网关在 Redis 同时清除验证码标记和 `utoken_<uid>`。旧票据不能用于重新连接。已登录的连接仍在线，后续新登录沿用原来的换端下线流程。MySQL 与 Redis 之间没有跨库事务，进程中断或清理失败可能保留旧票据。重置与登录同时进行时没有保证二者的先后顺序。
+- `auth` 验证格式、过期、错码、错误 ID 和邮箱大小写差异。临时触发器拒绝更新后，用原码并发重试，仅一次成功。核对重放、旧票据和旧口令被拒绝，以及新口令登录后原有好友列表不变。重置后旧连接仍能收发心跳，新登录成功后旧连接收到 1021。网页操作见[忘记密码](WEB.md#忘记密码)。
+
 ### 单节点集成检查
 
-[运行环境与鉴权脚本](../scripts/auth_checks.py) 使用[隔离存储依赖](STORAGE.md)，在项目根目录的 `.auth-*`、`.protocol-*`、`.websocket-*` 或 `.browser-*` 临时目录启动全新 MySQL、Redis 和三个服务。它不读取或修改 `storage/`，也不把脚本、配置或凭证写入 `src/`。各服务从独立工作目录读取生成的 `config.ini`。HTTP 和 TCP 仅绑定 `127.0.0.1` 上的临时端口。数据库、Redis 和内部 gRPC 使用私有目录中的 Unix socket。
+[运行环境与鉴权脚本](../scripts/auth_checks.py) 使用[隔离存储依赖](STORAGE.md)，在项目根目录的 `.auth-*`、`.protocol-*`、`.websocket-*` 或 `.browser-*` 临时目录启动全新 MySQL、Redis、GateServer、StatusServer 和 ChatServer。鉴权与浏览器检查还会启动 VerifyServer 和隔离邮件接收器。它不读取或修改 `storage/`，也不把脚本、配置或凭证写入 `src/`。各服务从独立工作目录读取生成的 `config.ini`。HTTP 和 TCP 仅绑定 `127.0.0.1` 上的临时端口。数据库、Redis 和内部 gRPC 使用私有目录中的 Unix socket。
 
-四套检查均使用合成账号，核对三个进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
+四套检查均使用合成账号，核对各服务进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
 
 - `auth` 用一条预置历史记录验证 HTTP 登录、节点分配、TCP 鉴权、成员权限和错误返回。拒绝写入后，消息和游标应保持不变。[用户查找](LEGACY.md#查找用户样本)用合成数据核对完整 ID 优先、编号回退、双向关系、公开字段和缓存。[好友申请检查](LEGACY.md#提交好友申请样本)验证目标、私有备注、重复提交、反向申请、已处理记录与失败重试。[同节点通知](LEGACY.md#在线好友申请通知样本)核对 1011 的公开字段、更新内容和接收方。第十一名申请人也能触发通知。拒绝申请和写库失败时不推送。[申请分页](WEBSOCKET.md#好友申请分页)核对登录身份、非法游标、十人首屏、第十一人、空尾页和私人字段隔离。[审批检查](LEGACY.md#通过好友申请样本)验证接收人身份、最新申请、重复通过、双向备注隔离、软删除恢复和超大头像的应答。[自动建聊检查](LEGACY.md#通过后自动建聊样本)核对 1014 和历史的方向、时间、正文及编号。分别模拟第二条关系、私聊和确认消息写入失败，确认整个事务回滚且能重试。在一次性库中短暂关闭成员排序约束，核对旧库反序私聊的复用，再恢复成员顺序和约束。另覆盖空验证消息、反向通过和读过的历史。双方在线时核对 1015 的投递方向、申请人备注和已读位置，审批回滚或重复通过时不发通知。[备注检查](../scripts/auth_checks.py)覆盖 255 字节边界、重复保存、单向关系和写入失败。[删除检查](LEGACY.md#删除联系人样本)验证失败后原关系不变、重复删除、两端列表和历史可见范围、已读限制、禁止继续发送及重新审批复用原私聊。[个人信息检查](LEGACY.md#个人信息样本)验证字段隔离、名字字节数、性别、写库失败、同值重试、两份 Redis 缓存和超大头像的应答。[修改 ID 检查](LEGACY.md#修改-lightchat-id-样本)覆盖格式、同值跳过写入、占用、间隔 364 和 365 天、同时修改三项、新旧缓存及查找。用于模拟存储错误的触发器只在本轮临时库中创建。
 - `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。另验证历史应答只向发送方补充客户端标识，以及三条长文本按帧容量分页后仍完整。旧版输入和预期见[单节点样本](LEGACY.md)。
@@ -57,7 +83,7 @@ python -B scripts/remote.py logs --tail 30
 
 ### 双节点集成检查
 
-[启动脚本](../scripts/auth_checks.py)在 `.cluster-*` 或 `.browser-*` 临时目录中，为同一个 `server/ChatServer` 可执行文件建立 `node_a` 和 `node_b` 两个工作目录，各自写入 `config.ini`。两进程共用本轮新建的 MySQL、Redis、StatusServer 和 GateServer。退出时检查两个节点均已从 Redis 注销，核对四个服务进程的输出，再清理临时目录。
+[启动脚本](../scripts/auth_checks.py)在 `.cluster-*` 或 `.browser-*` 临时目录中，为同一个 `server/ChatServer` 可执行文件建立 `node_a` 和 `node_b` 两个工作目录，各自写入 `config.ini`。两进程共用本轮新建的 MySQL、Redis、StatusServer 和 GateServer。退出时检查两个节点均已从 Redis 注销，核对各服务进程的输出，再清理临时目录。
 
 | 连接 | 配置 |
 | --- | --- |
@@ -156,7 +182,7 @@ export TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/cache"
 
 ### 准备后端依赖
 
-`wnds-server` 当前环境为 Ubuntu 24.04 amd64、GCC 11.5，项目私有目录 `deps/server/usr` 已准备好开发包、动态库和生成工具。使用同版本镜像在空目录复现时，可接着运行下面的命令。需要系统已有的运行库，如 OpenSSL、zlib 和 c-ares。镜像可能清理旧版本，缺包或摘要不符时应停止并重新核实依赖。
+`wnds-server` 当前环境为 Ubuntu 24.04 amd64、GCC 11.5，项目私有目录 `deps/server/usr` 已准备好开发包、动态库和生成工具。使用同版本镜像在空目录复现时，可接着运行下面的命令。需要系统已有的运行库，如 OpenSSL、zlib 和 c-ares。网关依赖带 yescrypt 支持的 libxcrypt 和 `crypt.h`（Ubuntu 的 `libcrypt-dev`）。验证码服务还使用系统的 Linux `getrandom`、`curl/curl.h` 和支持 SMTP、Unix socket 的 `libcurl.so`。镜像可能清理旧版本，缺包或摘要不符时应停止并重新核实依赖。
 
 ```bash
 (
@@ -184,7 +210,7 @@ export TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/cache"
 )
 ```
 
-[远端入口](../scripts/remote_runner.py) 为子进程设置 `LD_LIBRARY_PATH=$root/deps/server/usr/lib/x86_64-linux-gnu`，使用 `-DLIGHTCHAT_SERVERS=ON` 和 `-DCMAKE_PREFIX_PATH="$root/deps/gtest-1.14.0/usr;$root/deps/server/usr"`。`protoc` 和 `grpc_cpp_plugin` 将同一份 [message.proto](../proto/message.proto) 生成到构建目录的 `server/` 下。三个可执行文件也在该目录。
+[远端入口](../scripts/remote_runner.py) 为子进程设置 `LD_LIBRARY_PATH=$root/deps/server/usr/lib/x86_64-linux-gnu`，使用 `-DLIGHTCHAT_SERVERS=ON` 和 `-DCMAKE_PREFIX_PATH="$root/deps/gtest-1.14.0/usr;$root/deps/server/usr"`。`protoc` 和 `grpc_cpp_plugin` 将同一份 [message.proto](../proto/message.proto) 生成到构建目录的 `server/` 下。四个可执行文件也在该目录。
 
 ### 仅构建和验证帧库
 

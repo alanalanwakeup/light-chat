@@ -15,7 +15,7 @@ python -B scripts/storage.py prepare
 
 两个实例只使用各自的 Unix socket。MySQL 关闭 TCP、X Plugin 和二进制日志，Redis 设置 `port 0`、要求认证并关闭持久化。每次运行结束后停止本次创建的进程。MySQL 数据保留在 `storage/mysql/`，Redis 每次从空状态启动。C++ 服务支持通过 `Mysql.Socket` 和 `Redis.Socket` 接入隔离实例。[鉴权与协议集成检查](BUILD.md) 每次使用新的临时库。
 
-初始化期间在权限为 `0700` 的私有目录中生成随机口令。MySQL 首次启动后立即设置管理口令，仅给应用账号授予业务库的 SELECT、INSERT、UPDATE 权限。管理、应用、Redis 和两个测试账号的口令只在服务器端生成，保存在权限为 `0600` 的 `storage/credentials.json`。禁止将文件内容写入日志或同步回仓库。旧版网关直接比较密码，当前方案仅用于隔离的合成用户。
+初始化期间在权限为 `0700` 的私有目录中生成随机口令。MySQL 首次启动后立即设置管理口令，仅给应用账号授予业务库的 SELECT、INSERT、UPDATE 权限。管理、应用、Redis 和两个测试账号的口令只在服务器端生成，保存在权限为 `0600` 的 `storage/credentials.json`。禁止将文件内容写入日志或同步回仓库。预置账号在重置前直接比较口令。[注册](BUILD.md#注册与登录)或[重置密码](BUILD.md#重置密码)后在 `user.pwd` 保存 yescrypt 哈希，无需修改表结构。两种账号都只用于隔离测试。
 
 ## 固定输入与预期
 

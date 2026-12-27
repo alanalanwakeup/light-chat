@@ -1,16 +1,16 @@
 # LightChat 旧版功能对照
 
-**已恢复修改 LightChat ID。** 修改后显示下次可改日期。好友可以用新 ID 找到原私聊，备注和历史不变。下一项是邮箱验证码。
+**已恢复忘记密码后重置。** 隔离环境可用当前 LightChat ID 和邮箱验证码重置密码，返回登录后用新密码进入原账号。下一项是预览、裁剪并更换头像。
 
 | 已恢复 | 待恢复 | 旧版部分实现 | 旧版界面占位 |
 | --- | --- | --- | --- |
-| 32 项 | 15 项 | 6 项 | 4 项 |
+| 35 项 | 12 项 | 6 项 | 4 项 |
 
-按模块查看　[首次私聊](#联系人与首次私聊) · [联系人资料](WEB.md#联系人资料) · [修改备注](WEB.md#修改好友备注) · [查找用户](WEB.md#查找用户) · [删除联系人](WEB.md#删除联系人) · [提交申请](WEB.md#提交好友申请) · [在线通知](WEB.md#在线好友申请通知) · [新的朋友](WEB.md#新的朋友) · [通过申请](WEB.md#通过好友申请) · [通过后自动建聊](WEB.md#通过后自动建聊) · [通过通知](WEB.md#在线通过通知) · [重新申请](WEB.md#单方删除后重新申请) · [个人信息](#本人资料) · [资料和账号](#个人资料和账号) · [头像和附件](#头像和附件) · [会话与桌面端](#会话体验与桌面端) · [验收顺序](#建议恢复顺序)
+按模块查看　[首次私聊](#联系人与首次私聊) · [联系人资料](WEB.md#联系人资料) · [修改备注](WEB.md#修改好友备注) · [查找用户](WEB.md#查找用户) · [删除联系人](WEB.md#删除联系人) · [提交申请](WEB.md#提交好友申请) · [在线通知](WEB.md#在线好友申请通知) · [新的朋友](WEB.md#新的朋友) · [通过申请](WEB.md#通过好友申请) · [通过后自动建聊](WEB.md#通过后自动建聊) · [通过通知](WEB.md#在线通过通知) · [重新申请](WEB.md#单方删除后重新申请) · [个人信息](#本人资料) · [邮箱验证码](#邮箱验证码) · [注册](#注册) · [忘记密码](#忘记密码) · [头像和附件](#头像和附件) · [会话与桌面端](#会话体验与桌面端) · [验收顺序](#建议恢复顺序)
 
 ## 范围与读法
 
-对照旧仓库 `lightchat` 的 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。新版以本仓库 `ddfd77bd0a157ab4a0f6fe34d91ccac0d88c9044` 为初始基准，已更新至 M6.14。以用户实际能执行的操作为单位，沿 Qt 控件、信号与槽、请求、服务分发、存储或推送、客户端回显逐项核对。旧版结论来自静态审查，未启动旧服务或投递邮件。新版另有[协议样本](LEGACY.md)、[浏览器验收](WEB.md#双账号联调)和[回归记录](../README.md#从干净目录验收)。
+对照旧仓库 `lightchat` 的 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。新版以本仓库 `ddfd77bd0a157ab4a0f6fe34d91ccac0d88c9044` 为初始基准，已更新至 M6.17。以用户实际能执行的操作为单位，沿 Qt 控件、信号与槽、请求、服务分发、存储或推送、客户端回显逐项核对。旧版结论来自静态审查，未启动旧服务或投递邮件。新版另有[协议样本](LEGACY.md)、[浏览器验收](WEB.md#双账号联调)和[回归记录](../README.md#从干净目录验收)。
 
 - **A** 表示旧版已实现，新版已恢复。列出交互、时序或实现差异。
 - **B** 表示旧版已实现，新版尚未恢复。即使新版有部分代码，只要用户还不能完成该操作，就列在这里。
@@ -70,22 +70,34 @@ M6.13 已恢复 B16，M6.14 已恢复 B17。固定输入和应答见[个人信�
 | B16 | 查看和编辑本人的名字、性别 | `chatdialog.cpp:1399`、`userinfopage.cpp:234`、`userinfopage.cpp:308` → 1037/1038 → `ChatServer/LogicSystem.cpp:1187`。名字非空且最多 64 字节，性别取 0、1、2 | [个人信息](WEB.md#个人信息)在齿轮菜单中打开。名字沿用 Qt 的 32 个 UTF-16 码元上限并检查 64 字节限制。保存后刷新两份缓存。本人署名同步，好友重新打开资料时保留原备注 |
 | B17 | 修改 LightChat ID | `userinfopage.cpp:257`、`ChatServer/MysqlDao.cpp:592`。输入转小写，8 至 12 位小写字母或数字。检查占用，变更后间隔 365 天，受限时返回下次可改日期 | [编辑 ID](WEB.md#修改-lightchat-id)保留同值保存、占用提示和只读日期，超长输入提示修正。[唯一键](../sql/schema.sql)保证两人同时提交时只有一人成功。变更后清除旧缓存，好友按新 ID 进入原私聊 |
 
-## B　旧版已实现，新版尚未恢复
+### 邮箱验证码
 
-### 个人资料和账号
+M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[隔离投递检查](BUILD.md#验证码服务)。
 
-| 编号 | 操作 | 旧版依据 | 新版缺口 |
+| 编号 | 操作 | 旧版依据 | 新版表现 |
 | --- | --- | --- | --- |
-| B18 | 获取注册或重置用的邮箱验证码 | `timerbtn.cpp:27`、`GateServer/LogicSystem.cpp:60`。`/get_varifycode` 经 `GateServer/VerifyGrpcClient.h:93` 调用 `VarifyService.GetVarifyCode`，`server.js:9` 经 Redis 和 `email.js:22` 发信 | 只保留 [RPC 定义](../proto/message.proto)。缺输入页、10 秒按钮倒计时、路由、验证码服务及邮件发送 |
-| B19 | 注册后返回登录 | `registerdialog.cpp:266` → `/user_register` → `GateServer/LogicSystem.cpp:94`、`GateServer/MysqlDao.cpp:77`。校验确认密码和验证码，检查邮箱，分配 uid、随机 LightChat ID 和初始头像 | 缺注册页、注册事务和成功倒计时。当前测试账号由隔离环境准备 |
-| B20 | 忘记密码后重置 | `resetdialog.cpp:247` → `/reset_pwd` → `GateServer/LogicSystem.cpp:168`。字段 `user` 是 LightChat ID，先校验验证码，再核对 ID 与邮箱是否匹配，最后更新口令 | 缺找回入口、验证码校验和重置路由。成功后应能返回登录，用新口令登录 |
+| B18 | 获取注册或重置用的邮箱验证码 | `timerbtn.cpp:27`、`GateServer/LogicSystem.cpp:60`。`/get_varifycode` 经 `GateServer/VerifyGrpcClient.h:93` 调用 `VarifyService.GetVarifyCode`，`server.js:9` 经 Redis 和 `email.js:22` 发信 | [注册和忘记密码页](WEB.md#邮箱验证码)共用倒计时。网关调用独立的 [VerifyServer](../server/VerifyServer/VerifyServer.cpp)。邮件投递到本轮隔离接收器，600 秒内重发不续期。注册和重置共用，成功后原码失效 |
+
+### 注册
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B19 | 注册后返回登录 | `registerdialog.cpp:266` → `/user_register` → `GateServer/LogicSystem.cpp:94`、`GateServer/MysqlDao.cpp:77`。校验确认密码和验证码，检查邮箱，分配 uid、随机 LightChat ID 和初始头像 | [注册表单](WEB.md#注册)和[网关事务](BUILD.md#注册与登录)已接入。验证码成功后失效，写库失败保留剩余有效期。五秒后或主动返回登录，新账号可查看初始头像和 ID。见[固定样本](LEGACY.md#注册样本) |
+
+### 忘记密码
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B20 | 忘记密码后重置 | `resetdialog.cpp:247` → `/reset_pwd` → `GateServer/LogicSystem.cpp:168`。字段 `user` 是 LightChat ID，先校验验证码，再核对 ID 与邮箱是否匹配，最后更新口令 | [重置表单](WEB.md#忘记密码)和[网关事务](BUILD.md#重置密码)已接入。身份不符和写库失败可重试，成功后清码并撤销旧票据。返回登录后用新口令进入原账号。见[固定样本](LEGACY.md#忘记密码样本) |
+
+## B　旧版已实现，新版尚未恢复
 
 ### 头像和附件
 
 | 编号 | 操作 | 旧版依据 | 新版缺口 |
 | --- | --- | --- | --- |
 | B21 | 预览、裁剪并更换头像 | `userinfopage.cpp:339` 预览，选择图片并圆形裁剪，转 PNG。`fileclient.cpp:170` → `/avatar/upload` → `FileServer/LogicSystem.cpp:395`，再用 1037 保存返回的 `media://avatar/` 地址 | 缺裁剪、文件服务和资料更新 |
-| B22 | 展示本人和好友的真实头像 | `mediacache.cpp:75`、`ChatItemBase.cpp:67`。支持本地资源和 `/media/get` 下载，落盘缓存，缺图时有默认图 | [Avatar](../web/src/Avatar.tsx)按用户编号从五张内置图片中选择，未读取服务端 `icon` |
+| B22 | 展示本人和好友的真实头像 | `mediacache.cpp:75`、`ChatItemBase.cpp:67`。支持本地资源和 `/media/get` 下载，落盘缓存，缺图时有默认图 | [Avatar](../web/src/Avatar.tsx)识别 `icon` 中的五张内置图片，其他地址按用户编号回退，尚未接入头像下载 |
 | B23 | 选择多个附件、拖入文件、在输入框预览 | `chatpage.cpp:40`、`MessageTextEdit.cpp:80`、`MessageTextEdit.cpp:109`。插入缩略图或文件图标，可与文字一起提交。拖放依赖可解析的文件 URL | [工具栏](../web/src/Tools.tsx)文件按钮禁用，输入区只有纯文本和表情 |
 | B24 | 分块上传文件 | `fileclient.cpp:31`、`FileServer/LogicSystem.cpp:212`。POST `/file/upload/init` 取偏移，POST `/file/upload/chunk` 传 Base64 块。单文件 1 字节至 100 MiB，Qt 每块最多发送 16 KiB | 缺 HTTP 文件服务、任务管理、大小检查及上传进度 |
 | B25 | 发文件和图片附件，在历史里显示文件气泡 | `chatpage.cpp:106`、`chatpage.cpp:686`。上传完成才通过 1017 发包含 `msg_type=file`、文件 ID、名称和大小的 JSON 字符串。`tcpmgr.cpp:7` 解析确认、推送和历史 | [历史和推送解析](../web/src/history.ts)只保留文本，[消息气泡](../web/src/App.tsx)直接显示文本，未识别附件 |
@@ -129,22 +141,22 @@ M6.13 已恢复 B16，M6.14 已恢复 B17。固定输入和应答见[个人信�
 - **断线重连。** 旧版 `tcpmgr.cpp:89` 发出断线信号，`mainwindow.cpp:132` 清空状态并要求重新登录。`ResetForReconnect` 用于重置连接状态，未发现自动退避。新版[重连](../web/src/gateway.ts)按 1、2、4、8、16 秒尝试原节点。手动重试文本、分会话草稿、退出登录、离线演示和窄屏返回也保留。
 - **已读。** 旧服务在 `ChatServer/LogicSystem.cpp:720` 写入消息时就设 `status=2`。`ChatItemBase.cpp:92` 虽使用 `READED` 图标，1039 只更新阅读者的游标。发送方没有收到对端已读事件。
 - **群聊与好友拒绝。** 旧版 `sql/private_chat_only_migration.sql` 清理群聊表，`GetUserThreads` 只查私聊。未找到群聊收发、拒绝申请或撤回申请的完整路径。关闭申请或验证弹窗只取消本次操作。`RplyAddFriend`、`SendChatMsg` 有协议声明，未找到对应的服务实现。
-- **账号兼容。** `global.cpp:10` 定义的 `xorString` 在旧版登录、注册、重置前均有调用。新版 [gateway.ts](../web/src/gateway.ts) 原样提交输入，[网关直接比较](../server/common/Auth.h)。现有合成账号通过登录测试，不能据此认定原库口令直接兼容。旧版 `GateServer/MysqlDao.cpp:125` 的注册 INSERT 缺少新版 `user.desc` 必填列。迁移要用合成样本验证，不复用旧版敏感字段回显、缓存和日志。
-- **验证码和重复申请。** `server.js:23` 新建验证码时设置 600 秒有效期，已有值会复用，邮件却提示 3 分钟。未发现旧网关在注册或重置成功后主动删除验证码。`ChatServer/MysqlDao.cpp:187` 使用 `ON DUPLICATE KEY UPDATE`，新版 [friend_apply](../sql/schema.sql) 的申请人和接收人组合没有唯一约束。新版按用户编号顺序锁定双方后查询同方向最新记录，待处理时覆盖消息和备注，已处理时另建一条。旧记录保留。验证码有效期和消费规则留待 B18 至 B20。
+- **账号兼容。** `global.cpp:10` 定义的 `xorString` 在旧版登录、注册、重置前均有调用。新版 [gateway.ts](../web/src/gateway.ts) 原样提交口令，[网关](../server/GateServer/Registration.cpp)在注册和重置时使用 yescrypt，预置合成账号在重置前直接比较。未验证旧 Qt 账号兼容性。旧版 `GateServer/MysqlDao.cpp:125` 的注册 INSERT 缺少新版 `user.desc` 必填列，新版写入空串。响应和日志不包含口令和验证码。
+- **验证码和重复申请。** `server.js:23` 新建验证码时设置 600 秒有效期，已有值会复用，邮件却提示 3 分钟。未发现旧网关在注册或重置成功后主动删除验证码。`ChatServer/MysqlDao.cpp:187` 使用 `ON DUPLICATE KEY UPDATE`，新版 [friend_apply](../sql/schema.sql) 的申请人和接收人组合没有唯一约束。新版按用户编号顺序锁定双方后查询同方向最新记录，待处理时覆盖消息和备注，已处理时另建一条。旧记录保留。新版邮件提示和 Redis 统一为首次投递成功后 600 秒。注册成功、重置成功或连续五次输错后验证码失效。
 
 ## 协议覆盖核对
 
 | 范围 | 旧版 | 新版 |
 | --- | --- | --- |
-| GateServer HTTP | `/user_login`、`/get_varifycode`、`/user_register`、`/reset_pwd`。另有开发用的 `/get_test`、`/test_procedure` | [业务路由](../server/GateServer/LogicSystem.cpp)只保留 `/user_login`，另有 WebSocket 升级。测试路由不列入恢复目标 |
+| GateServer HTTP | `/user_login`、`/get_varifycode`、`/user_register`、`/reset_pwd`。另有开发用的 `/get_test`、`/test_procedure` | [业务路由](../server/GateServer/LogicSystem.cpp)已接 `/user_login`、`/get_varifycode`、`/user_register` 和 `/reset_pwd`，另有 WebSocket 升级。测试路由不列入恢复目标 |
 | FileServer HTTP | B21 至 B26 使用 5 个文件和头像接口，另有 `/health` | 尚无文件服务 |
 | ChatServer TCP | `ChatServer/LogicSystem.cpp:238` 注册 17 种请求，其中 14 种能在 Qt 找到发送调用，另 3 种见 C04 | [聊天分发](../server/ChatServer/LogicSystem.cpp)与 [WebSocket 请求白名单](../server/GateServer/WebProtocol.cpp)均有 15 种。React 已接入 1005、1007、1009、1013、1017、1023、1025、1027、1029、1037、1039、1041、1043、1045 和新版扩展 1047 |
 | 主动推送 | 1011 申请、1015 通过、1019 文本、1021 下线 | [网关](../server/GateServer/WebProtocol.cpp)和[客户端](../web/src/channel.ts)已接 1011、1015、1019 和 1021 |
-| gRPC | 节点分配、验证码、跨节点申请、通过、文本和踢下线。`StatusService.Login` 有实现，聊天登录主路径直接查 Redis | 已接 `GetChatServer`、`NotifyAddFriend`、`NotifyAuthFriend`、`NotifyTextChatMsg`、`NotifyKickUser`，保留 `StatusService.Login`。其余定义见 [message.proto](../proto/message.proto)，服务能力需核对实际注册与调用 |
+| gRPC | 节点分配、验证码、跨节点申请、通过、文本和踢下线。`StatusService.Login` 有实现，聊天登录主路径直接查 Redis | 已接 `GetVarifyCode`、`GetChatServer`、`NotifyAddFriend`、`NotifyAuthFriend`、`NotifyTextChatMsg`、`NotifyKickUser`，保留 `StatusService.Login`。其余定义见 [message.proto](../proto/message.proto)，服务能力需核对实际注册与调用 |
 
 ## 建议恢复顺序
 
-下表按依赖关系分组，每次只恢复一个可独立验收的操作。先固定旧行为的输入和输出，再实现并复跑相应的单元测试与集成测试。前四组已验收。
+下表按依赖关系分组，每次只恢复一个可独立验收的操作。先固定旧行为的输入和输出，再实现并复跑相应的单元测试与集成测试。前五组已验收。
 
 | 顺序 | 对应缺口 | 验收场景 |
 | --- | --- | --- |
@@ -152,7 +164,7 @@ M6.13 已恢复 B16，M6.14 已恢复 B17。固定输入和应答见[个人信�
 | 2 | B05、B06、B08 | 已核对备注与公开名字不同、空备注、未知性别和资料刷新。已验证重新登录后只有修改者看到新备注。已验证查找本人、好友、陌生人和不存在的用户，覆盖数字 ID 优先、编号回退、迟到应答和窄屏跳转 |
 | 3 | B09 至 B15、B07 | 已验证提交、取消、重复申请、失败重试、在线通知、离线补取、十一名申请人的分页和角标，以及通过后的双向备注、角标变化和失败回滚。已核对建聊、两种成员顺序下的会话复用、初始消息、历史和未读。已验证同节点和跨节点通过通知、投递失败后重连补取。单方删除后从查找结果或资料页重新申请，验证通过后复用原私聊并继续收发。确认删除后本方联系人、会话和未读角标消失，对方仍可查看历史 |
 | 4 | B16、B17 | 已核对本人名字、性别、ID 冲突、365 天边界和缓存更新。好友刷新后看到新资料，原备注与私聊不变 |
-| 5 | B18 至 B20 | 用隔离邮件接收器验证验证码、注册、重置和重新登录。覆盖错误、过期、重发、重复邮箱、身份不匹配和旧口令兼容，避免向真实地址发信 |
+| 5 | B18 至 B20 | 已验证隔离收件、重发、过期、拒收、限频、注册重试、重复邮箱、新账号登录、重置身份不匹配、写入失败重试、旧票据失效和新旧口令登录。未向真实地址发信 |
 | 6 | B21 至 B27 | 分别验证头像更新、文件与图片附件。核对空文件、大小边界、暂停、恢复、历史下载、文件内容一致性和访问权限 |
 | 7 | B28 至 B31 | 多会话冷启动核对预览、未读汇总，长历史上滚不跳位。区分异地登录、普通断线和主动退出 |
 | 8 | B32 | 确定目标平台后打包，在独立环境启动桌面端，验证登录、跨节点互发、重开恢复和退出 |

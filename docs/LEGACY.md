@@ -20,13 +20,15 @@
 
 V1 初次提取时未引入 Qt 客户端、第二份聊天节点、验证码或文件服务、注册与找回密码、个人资料编辑与好友增删、测试路由、旧运行配置、数据、VS 工程、生成代码和二进制产物。GateServer 的登录流程直接调用 StatusServer，省去与此流程无关的 Redis 初始化。未携带旧示例账号、凭证或配置转储代码。聊天节点不读取用户密码，不把 `pwd` 放进 1006 或用户缓存。Redis 连接池持有重连所需字符串，避免保存构造时临时字符串的指针。
 
+V1 之后按[邮箱验证码样本](#邮箱验证码样本)接回独立的 [VerifyServer](../server/VerifyServer/VerifyServer.cpp)。沿用原有 gRPC 服务名，使用 C++ 和 libcurl 投递至私有 SMTP 接收器，运行参数见[验证码服务](BUILD.md#验证码服务)。
+
 ## 构建和运行依赖
 
-- 三个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
-- 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为三个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。第三方头文件需能解析 `json/json.h`、`mysql_driver.h`、`cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
+- 四个独立的可执行文件都用到 C++ 线程、Boost.Asio、Boost.System、配置读取和 gRPC。帧编解码使用 C++17 的 `std::string_view` 和 `std::optional`。旧线程池使用 `io_context::work`，已用 Boost 1.83 构建。
+- 各目标只加入本服务目录、`server/common` 和协议生成目录，防止同名的 `const.h`、`CServer.h` 等相互覆盖。为四个目标生成同一套 `message.pb.h/.cc` 和 `message.grpc.pb.h/.cc`，生成文件放在构建目录。验证码服务另需 `curl/curl.h` 与支持 SMTP 的 libcurl。第三方头文件需能解析 `json/json.h`、`mysql_driver.h`、`cppconn/*`、`hiredis.h` 和 `grpcpp/grpcpp.h`。
 - MySQL 使用 Connector/C++ 的 JDBC 接口。会话列表查询使用 CTE，需支持该语法的 MySQL。[建表脚本](../sql/schema.sql) 包含 `user`、`friend`、`friend_apply`、`chat_thread`、`private_chat`、`chat_message` 和 `chat_thread_read_state`。
 - 每个进程从工作目录读 `config.ini`。GateServer 读取 `GateServer.Host/Port` 和 `StatusServer.Host/Port`。网关未指定 Host 时仅绑定回环地址。StatusServer 按 `chatservers.Name` 列出的节名读取各节点的 `Name/Host/Port`，这里的端口用于 TCP。ChatServer 使用 `SelfServer.Name/Host/Port/RPCPort` 和 `PeerServer.Servers`，对端节的 `Port` 指向对端的 gRPC 端口。[双节点验收](BUILD.md#双节点集成检查)改用对端节的 `RPCSocket` 连接对方的 `SelfServer.RPCSocket`。每个进程的工作目录应独立于远端同步目录。
-- 存储连接配置使用 `Mysql.Host/Port/User/Passwd/Schema` 和 `Redis.Host/Port/Passwd`。配置 `Mysql.Socket`、`Redis.Socket`、`StatusServer.Socket` 或 `SelfServer.RPCSocket` 后，对应连接改用 Unix socket，聊天节点仍用 `SelfServer.Host/Port` 监听客户端。测试仅用随机口令和合成数据。网关沿用旧版直接比较密码的方式，Redis 令牌没有过期时间，内部 gRPC 依赖私有目录隔离，不可用于真实账号或对外提供服务。
+- 存储连接配置使用 `Mysql.Host/Port/User/Passwd/Schema` 和 `Redis.Host/Port/Passwd`。配置 `Mysql.Socket`、`Redis.Socket`、`StatusServer.Socket` 或 `SelfServer.RPCSocket` 后，对应连接改用 Unix socket，聊天节点仍用 `SelfServer.Host/Port` 监听客户端。测试仅用随机口令和合成数据。预置合成账号在重置前直接比较口令。[注册](#注册样本)或[重置密码](#忘记密码样本)后用 yescrypt 校验。Redis 令牌没有过期时间，内部 gRPC 依赖私有目录隔离，不可用于真实账号或对外提供服务。
 
 ## TCP 帧
 
@@ -239,6 +241,43 @@ V1 初次提取时未引入 Qt 客户端、第二份聊天节点、验证码或�
 | 同值和冲突 | 上次为 2024-01-01，次日直接提交原值、再提交 `demoeight` 并带新名字 | 原值成功，日期不变。占用返回 1016「LightChat ID 已被占用」，名字和 ID 均不变 |
 | 第 364 天 | 上次为 2024-01-01，2024-12-30 打开编辑框，或直接提交 `newid007` | 只读，确定禁用，提示「LightChat ID 一年内只能修改一次，下次可修改日期：2024-12-31」。服务端返回 1015 和两个原日期，不写入 |
 | 第 365 天 | 上次为 2024-01-01，2024-12-31 保存 `newid007` | 可保存。下次为 2025-12-31。提交后移除 `lightchatidinfo_demoseven`，按 uid 和新 ID 更新缓存。1007 查原 ID 未命中，新 ID 命中七号。本人重新登录、八号刷新资料得到新 ID，备注与私聊不变 |
+
+### 邮箱验证码样本
+
+旧版 `registerdialog.cpp:79`、`resetdialog.cpp:90` 共用 `timerbtn.cpp:27` 的获取按钮。`GateServer/LogicSystem.cpp:60` 接受 POST，`VerifyGrpcClient.h:93` 调用 `VarifyService.GetVarifyCode`。`server.js:9` 读写 Redis，`email.js:22` 等待 SMTP 投递结果。下面用合成邮箱和固定随机源说明行为，实际联调只用隔离接收器。
+
+| 场景 | 固定输入 | 旧版预期及新版取舍 |
+| --- | --- | --- |
+| 获取 | 注册或忘记密码页输入「 user@example.invalid 」，点「获取」 | 去掉首尾空白，向 `/get_varifycode` 发 `{"email":"user@example.invalid"}`。按钮从 10 逐秒降到 1，第 10 秒恢复「获取」。成功返回 `{"error":0,"email":"user@example.invalid"}`，界面提示「验证码已发送到邮箱，请注意查收」 |
+| 无效输入 | `bad`、空邮箱，或 POST 缺少 `email` | Qt 校验不通过不发请求，但旧按钮先开始倒计时。旧网关缺字段返回 1001。新版无效输入不启动倒计时，前后端均校验完整地址，拒绝换行、多个地址和额外字段 |
+| 首次 | Redis 无 `code_user@example.invalid`，随机 UUID 以 `0a3f` 开头 | 旧版取四位小写十六进制，写入 600 秒。邮件主题「验证码」，正文却提示三分钟。新版用系统随机源生成同格式的码，正文按首次发送起 10 分钟说明，HTTP 和 RPC 均不回传验证码 |
+| 重发与过期 | 第 20 秒再次获取，第 601 秒再次获取 | 有效期内仍发原码，过期点不变。过期后重新生成并设置 600 秒。旧版只限制按钮，新版对同一邮箱另设 10 秒服务端冷却，期间返回 3，不投递 |
+| 失败 | Redis 写入失败、邮件拒收或 RPC 不可用 | 依次返回 1、2、1002，界面提示失败。旧版先写入再发信，首次投递失败也留下码。新版首次投递确认后才设有效码，重发失败保留已有值和过期时间 |
+
+### 注册样本
+
+依据旧版 Qt 的 `registerdialog.ui`、`registerdialog.cpp:117`、`global.h:163`，以及 `GateServer/LogicSystem.cpp:94` 和 `GateServer/MysqlDao.cpp:77` 推导。以下只用固定合成输入，P 表示由六个英文字母组成的测试口令，C 表示本次邮件里的四位小写十六进制码。没有运行旧 Qt。
+
+| 场景 | 固定输入 | 预期行为 |
+| --- | --- | --- |
+| 表单 | 依次输入「　晨光 」、` user@example.invalid `、P、P、C，随机选中第二张头像 | 300 × 500 窗口，两处口令独立显隐。去掉名字、邮箱和验证码首尾空白，向 `/user_register` 提交 `name`、`email`、`passwd`、`confirm`、`varifycode`、`sex=0` 和 `icon=:/res/head_2.jpg`。旧 Qt 的注册和登录都对口令调用 `xorString` |
+| 校验 | 空白名字、缺域名的邮箱、5 或 16 位口令、含空格、确认不同、空验证码 | Qt 不提交。口令允许 6 至 15 位英文字母、数字和 `!@#$%^&*.`。新版沿用已有的邮箱和个人名字校验，验证码必须是四位小写十六进制 |
+| 拒绝 | 直接提交两次不同口令、Redis 没有对应码、码与 C 不同、码正确但邮箱重复 | 旧网关依次返回 1006、1003、1004、1005，不新增用户。旧版将其他写库错误也归为 1005，新版应区分临时故障并允许重试 |
+| 建号 | 空库自增下一值为 1111，邮箱未注册，第一次随机 ID 已占用，第二次为 `sunny007` | 允许同名，最多尝试 16 个 8 至 12 位小写字母数字 ID。旧版在插入前查重，事务提交后返回 1111 和 `sunny007`。新版以唯一索引裁定碰撞，自增值可能跳号。补齐必填的空 `desc`，性别 0，ID 修改日期为空。登录后没有好友和私聊 |
+| 成功页 | 成功后等待或点击「返回登录」 | 从 5 秒开始提示，可立即返回。旧 Qt 显示 0 后下一秒才切换，新版按提示在第 5 秒切换。只预填注册邮箱，不带入口令 |
+
+旧版成功应答包含口令和验证码，也没主动删除验证码。新版沿用当前浏览器登录的口令输入方式，注册后只存加盐哈希，成功应答只返回公开资料、邮箱与状态。正确验证码限一次注册，写库失败可在原有效期内重试。原库口令兼容性需单独验证。
+
+### 忘记密码样本
+
+依据旧版 Qt 的 `resetdialog.ui`、`resetdialog.cpp:130`、`resetdialog.cpp:247`，以及 `GateServer/LogicSystem.cpp:168`、`GateServer/MysqlDao.cpp:162` 推导。沿用[注册样本](#注册样本)的合成账号，ID 为 `sunny007`，邮箱为 `user@example.invalid`。P 为原口令，Q 为另一组六个英文字母，C 为本次四位邮件验证码。没有运行旧 Qt。
+
+| 场景 | 固定输入 | 预期行为 |
+| --- | --- | --- |
+| 表单 | 依次输入「 sunny007 」、邮箱、C、Q | 354 × 538 窗口，初始聚焦 LightChat ID。只有一处新密码，可切换显隐。去掉 ID、邮箱、验证码首尾空白。向 `/reset_pwd` 提交 `user`、`email`、`varifycode` 和 `passwd`。旧 Qt 对 Q 调用 `xorString` |
+| 校验 | 空白 ID、缺域名、5 或 16 位口令、包含空格、空验证码 | Qt 不提交。口令字符集与注册一致。新版沿用注册的邮箱与四位码校验，ID 按库列上限接受 1 至 20 个字符，兼容短 ID |
+| 验证顺序 | Redis 中没有 C、填错一位、C 正确却填 `sunny008` 或其他账号的 ID、更新失败 | 旧网关依次返回 1003、1004、1007、1008。保留原口令。新版同一事务核对当前 ID 和邮箱再更新，身份不符或写入失败时可在原有效期内重试 |
+| 成功 | 使用正确的标识、C 和 Q，再用相同 C 尝试改回 P | 成功后显示 5 秒倒计时，可主动返回登录。P 不可再登录，Q 可以。旧版回传口令和验证码且未清码。新版只回传状态、邮箱和 ID，清除已用码，重放返回 1003。与注册一致，第 5 秒返回，仅预填邮箱 |
 
 ### M2.2 权限回归基线
 
