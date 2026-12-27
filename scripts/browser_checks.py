@@ -59,7 +59,12 @@ BROWSER_STEPS = [
     "失效资料页手动打开重新添加，公开名字和旧备注分开，取消不提交",
     "窄屏写库失败保留输入，重试后仍为单向关系和旧备注",
     "在线通过后双方恢复各自备注、原私聊编号和已读位置",
-    "两端各一条未读，旧历史和新消息只显示一次，保留原草稿并能继续收发",
+    "原未读与新消息一起计数，历史只显示一次，保留方原草稿仍能发出",
+    "删除确认默认取消，回车和 Esc 均保留联系人及未读",
+    "删除写库失败保留关系和未读，原备注仍可修改",
+    "窄屏删除成功，1044 匹配本方和目标，联系人、私聊及角标消失",
+    "保留方重新打开原私聊仍能查看历史，但不能发信或修改备注",
+    "删除方重新登录后通讯录和会话列表仍不含已删除联系人",
     "浏览器无页面异常",
 ]
 
@@ -87,14 +92,14 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     db.sql(f"""
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`)
         VALUES (11,'十一号','00000008','eleven@example.invalid','{eleven}','','');
-        -- 模拟七号单方删除十一号。双方已读至第二条，旧私聊只对十一号可见。
+        -- 七号和十一号互为好友，七号留一条未读。由浏览器确认删除后核对双方可见范围。
         INSERT INTO friend (self_id,friend_id,remark,status,deleted_at)
-        VALUES (7,11,'旧备注',0,NOW()),(11,7,'老同学',1,NULL);
+        VALUES (7,11,'旧备注',1,NULL),(11,7,'老同学',1,NULL);
         INSERT INTO chat_thread (thread_id) VALUES (12);
         INSERT INTO private_chat (thread_id,user1_id,user2_id) VALUES (12,7,11);
         INSERT INTO chat_message (message_id,thread_id,sender_id,recv_id,content,status)
         VALUES (1,12,7,11,'旧消息甲',2),(2,12,11,7,'旧消息乙',2);
-        INSERT INTO chat_thread_read_state (user_id,thread_id,last_read_message_id) VALUES (7,12,2),(11,12,2);
+        INSERT INTO chat_thread_read_state (user_id,thread_id,last_read_message_id) VALUES (7,12,1),(11,12,2);
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES {fixtures};
         INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark) VALUES (7,10,'你好','旧备注'),(10,8,'反向申请','反向备注');
         INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark)
@@ -111,7 +116,7 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
         END$$
         CREATE TRIGGER reject_approval BEFORE UPDATE ON friend FOR EACH ROW
         BEGIN
-            IF NEW.remark='模拟验证失败' THEN
+            IF NEW.remark='模拟验证失败' OR (NEW.status=0 AND NEW.remark='旧备注') THEN
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
             END IF;
         END$$

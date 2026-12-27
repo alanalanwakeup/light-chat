@@ -520,6 +520,90 @@ async function verifyApproval(left, right, approvals, applicationPages, historie
   step(49)
 }
 
+async function verifyDelete(left, right, deletions) {
+  const contact = /旧备注.*@00000008/
+  const unread = left.getByLabel('1 条未读', { exact: true })
+  const dialog = left.getByRole('dialog', { name: '删除联系人' })
+  async function ask(name) {
+    await click(left, '更多操作')
+    await click(left, '删除联系人')
+    await visible(dialog)
+    assert(await dialog.evaluate(el => el.matches(':modal') && el.scrollWidth <= el.clientWidth))
+    assert.equal(await dialog.locator('#delete-message').textContent(),
+      '将联系人“' + name + '”删除，同时隐藏与该联系人的私聊入口。')
+    assert(await button(left, '取消').evaluate(el => document.activeElement === el))
+  }
+  await visible(unread)
+  await home(right, '十一号', '老同学')
+  await visible(right.getByRole('log').getByText('旧消息乙', { exact: true }))
+  verifyRoutes()
+  await click(left, '联系人')
+  await click(left, '联系人分组')
+  await click(left, contact)
+  await verifyProfile(left, '旧备注', '十一号', '00000008', '未知')
+  await ask('旧备注')
+  await shot(left, 'delete')
+  await left.keyboard.press('Enter')
+  await dialog.waitFor({ state: 'hidden' })
+  await ask('旧备注')
+  await left.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  await click(left, '会话')
+  await visible(unread)
+  await click(left, '联系人')
+  await click(left, contact)
+  await verifyProfile(left, '旧备注', '十一号', '00000008', '未知')
+  assert.deepEqual(deletions, [])
+  step(56)
+
+  await ask('旧备注')
+  await click(left, '确定')
+  await visible(dialog.getByText('删除联系人失败，请稍后重试'))
+  assert.deepEqual(deletions, [{ error: 1014, uid: 7, friend_id: 11 }])
+  await click(left, '取消')
+  await click(left, '会话')
+  await visible(unread)
+  await click(left, '联系人')
+  await click(left, contact)
+  const remark = await openRemark(left, '旧备注')
+  await remark.fill('同事')
+  await remark.press('Enter')
+  await verifyProfile(left, '同事', '十一号', '00000008', '未知')
+  step(57)
+
+  await left.setViewportSize({ width: 390, height: 844 })
+  await ask('同事')
+  await shot(left, 'mobile-delete')
+  await click(left, '确定')
+  await visible(left.getByText('已删除联系人', { exact: true }))
+  assert.equal(deletions.length, 2)
+  assert.deepEqual(deletions[1], { error: 0, uid: 7, friend_id: 11 })
+  assert.equal(await left.locator('.contact').count(), 2)
+  assert.equal(await button(left, /同事/).count(), 0)
+  await click(left, '联系人分组')
+  await click(left, '会话')
+  assert.equal(await left.locator('.thread').count(), 1)
+  assert.equal(await left.locator('.unread').count(), 0)
+  await left.setViewportSize({ width: 1280, height: 800 })
+  step(58)
+
+  await click(right, '联系人')
+  await click(right, '联系人分组')
+  await visible(button(right, /老同学.*@demoseven/))
+  await visible(button(right, '重新添加到通讯录'))
+  assert.equal(await button(right, '更多操作').count(), 0)
+  await click(right, '会话')
+  await visible(right.getByText('好友关系已失效，无法发送消息'))
+  await right.getByLabel('消息草稿').fill('仅草稿')
+  assert(await button(right, '发送消息').isDisabled())
+  assert.deepEqual(await right.getByRole('log').locator('p').allTextContents(), ['旧消息甲', '旧消息乙'])
+  await click(right, '账号设置')
+  await click(right, '退出登录')
+  await visible(button(right, '登录'))
+  for (let i = 0; i < 80 && sockets.size > 1; i++) await delay(50)
+  step(59)
+}
+
 async function verifyReadd(left, right, requests, approvals, accepted) {
   // 七号已从查找结果申请过。十一号单方面保留七号，仍可查看两条旧消息。
   await click(right, '账号设置')
@@ -597,9 +681,9 @@ async function verifyReadd(left, right, requests, approvals, accepted) {
   assert.equal(await left.locator('.apply-count').count(), 0)
   assert.equal(approvals.length, 3)
   assert.equal(accepted.length, 2)
-  for (const [body, name] of [[approvals.at(-1), '同事'], [accepted.at(-1), '搭档']]) {
+  for (const [body, name, read] of [[approvals.at(-1), '同事', 1], [accepted.at(-1), '搭档', 2]]) {
     assert.equal(body.thread_id, 12)
-    assert.equal(body.last_read_message_id, 2)
+    assert.equal(body.last_read_message_id, read)
     assert.equal(body.remark, name)
   }
   assert.deepEqual(approvals.at(-1).chat_datas, accepted.at(-1).chat_datas)
@@ -610,9 +694,9 @@ async function verifyReadd(left, right, requests, approvals, accepted) {
   await visible(button(right, /搭档.*你好 🌙.*已添加/))
   assert.equal(await right.locator('.contact').count(), 1)
   const history = [...old, '再联系', 'We are friends now!']
-  for (const [page, name, count] of [[left, /同事/, 3], [right, /搭档/, 1]]) {
+  for (const [page, name, count, unread] of [[left, /同事/, 3, 2], [right, /搭档/, 1, 1]]) {
     await click(page, '会话')
-    await visible(button(page, name).getByLabel('1 条未读', { exact: true }))
+    await visible(button(page, name).getByLabel(unread + ' 条未读', { exact: true }))
     assert.equal(await page.locator('.thread').count(), count)
     await click(page, name)
     await visible(log(page).getByText(old[0], { exact: true }))
@@ -639,6 +723,7 @@ async function check(browser) {
   let firstPage = false
   const applicationPages = []
   const approvals = []
+  const deletions = []
   const accepted = []
   const histories = new Map()
   const requests = []
@@ -652,6 +737,7 @@ async function check(browser) {
       const { id, body } = JSON.parse(frame)
       if (id === 1011) requests.push(body)
       if (id === 1014) approvals.push(body)
+      if (id === 1044) deletions.push(body)
       if (id === 1030 && approvals.at(-1)?.thread_id === body.thread_id && body.chat_datas) {
         histories.set(body.thread_id, body.chat_datas)
       }
@@ -709,7 +795,9 @@ async function check(browser) {
   await left.locator('.login-picture').evaluate(image => image.decode())
   await shot(left, 'login')
   step(1)
-  await Promise.all([login(left, 'seven', input.seven), login(right, 'eight', input.eight)])
+  await Promise.all([login(left, 'seven', input.seven), login(right, 'eleven', input.eleven)])
+  await verifyDelete(left, right, deletions)
+  await login(right, 'eight', input.eight)
   await home(left, '七号', '甲')
   await home(right, '八号', '乙')
   verifyRoutes()
@@ -945,14 +1033,22 @@ async function check(browser) {
   await click(left, '退出登录')
   await visible(button(left, '登录'))
   await login(left, 'seven', input.seven)
+  await visible(button(left, /同桌 🌙/))
+  assert.equal(await left.locator('.thread').count(), 2)
+  assert.equal(await button(left, /同事/).count(), 0)
   await click(left, '联系人')
+  await click(left, '联系人分组')
+  assert.equal(await left.locator('.contact').count(), 2)
+  assert.equal(await button(left, /@00000008/).count(), 0)
+  await click(left, '联系人分组')
+  step(60)
   await click(left, '新的朋友')
   await visible(left.getByText('暂无好友申请', { exact: true }))
   assert.equal(await left.locator('.apply-count, .application').count(), 0)
   step(50)
   await verifyReadd(left, right, requests, approvals, accepted)
   assert.equal(errors, 0)
-  step(56)
+  step(61)
 }
 
 let browser
