@@ -12,6 +12,10 @@ std::shared_ptr<UserInfo> MysqlMgr::GetUser(int uid)
 	return _dao.GetUser(uid);
 }
 
+ErrorCodes MysqlMgr::UpdateUserProfile(int uid, const ProfileUpdate& changes, ProfileResult& result) {
+	return _dao.UpdateUserProfile(uid, changes, result);
+}
+
 ErrorCodes MysqlMgr::SearchUser(int self_id, const std::string& key, SearchResult& result) {
 	return _dao.SearchUser(self_id, key, result);
 }

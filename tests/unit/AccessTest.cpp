@@ -108,10 +108,56 @@ TEST(Login, BindsOnlyOnce) {
 }
 
 TEST(Access, RequiresLoginForEveryAction) {
-    for (auto id : {1023, 1025, 1027, 1029, 1039, 1041, 1043, 1045}) {
+    for (auto id : {1023, 1025, 1027, 1029, 1037, 1039, 1041, 1043, 1045}) {
         EXPECT_EQ(UidInvalid, Check(0, id, R"({"uid":7,"thread_id":9})"));
     }
     EXPECT_EQ(FriendRelationInvalid, Check(0, 1017, R"({"fromuid":7,"thread_id":9})"));
+}
+
+TEST(Access, ProfileOnlyAcceptsEditableFieldsForSelf) {
+    EXPECT_EQ(Success, Check(7, 1037, R"({"uid":7,"name":"晨光 🌙"})"));
+    EXPECT_EQ(Success, Check(7, 1037, R"({"uid":7,"sex":0})"));
+    EXPECT_EQ(Success, Check(7, 1037, R"({"uid":7,"sex":1})"));
+    EXPECT_EQ(Success, Check(7, 1037, R"({"uid":7,"name":"新名字","sex":2})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1037, R"({"uid":8,"sex":1})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1037, R"({"name":"晨光"})"));
+    for (auto body : {R"({"uid":7})", R"({"uid":7,"sex":-1})", R"({"uid":7,"sex":3})",
+                      R"({"uid":7,"sex":"1"})", R"({"uid":7,"sex":true})", R"({"uid":7,"sex":1.0})",
+                      R"({"uid":7,"name":null})", R"({"uid":7,"name":"a","icon":"x"})",
+                      R"({"uid":7,"sex":1,"lightchat_id_updated_at":"2000-01-01"})"}) {
+        EXPECT_EQ(Error_Json, Check(7, 1037, body));
+    }
+}
+
+TEST(Access, LightChatIdRequiresEightToTwelveLowercaseLettersOrDigits) {
+    EXPECT_EQ(Success, Check(7, 1037, R"({"uid":7,"lightchat_id":"00000008"})"));
+    EXPECT_EQ(Success, Check(7, 1037, R"({"uid":7,"name":"七号","sex":0,"lightchat_id":"abcd12345678"})"));
+    EXPECT_EQ(UidInvalid, Check(7, 1037, R"({"uid":8,"lightchat_id":"newid007"})"));
+    EXPECT_EQ(Error_Json, Check(7, 1037, R"({"uid":7,"lightchat_id":12345678})"));
+    for (auto value : {"", "1234567", "1234567890123", "Abcd1234", "abc_1234", "好abcde", " abc12345"}) {
+        Json::Value body;
+        body["uid"] = 7;
+        body["lightchat_id"] = value;
+        EXPECT_EQ(Error_Json, Authorize(7, 1037, body, PrivatePeer));
+    }
+}
+
+TEST(Access, ProfileNameUsesUtf8BytesAfterTrimming) {
+    const auto change = [](const std::string& name) {
+        Json::Value body;
+        body["uid"] = 7;
+        body["name"] = name;
+        return Authorize(7, 1037, body, PrivatePeer);
+    };
+    std::string limit;
+    for (int i = 0; i < 21; ++i) limit += "好";
+    EXPECT_EQ(Success, change("　" + limit + "a "));
+    EXPECT_EQ(Success, change(std::string(64, 'x')));
+    EXPECT_EQ(Error_Json, change(limit + "aa"));
+    EXPECT_EQ(Error_Json, change(" \t　"));
+    EXPECT_EQ(Error_Json, change("a\nb"));
+    EXPECT_EQ(Error_Json, change(std::string("a\0b", 3)));
+    EXPECT_EQ(Error_Json, change("\xff"));
 }
 
 TEST(Access, DeleteFriendRequiresOwnUidAndDistinctContact) {

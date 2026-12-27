@@ -10,6 +10,7 @@ class MysqlMgr: public Singleton<MysqlMgr>
 public:
 	~MysqlMgr();
 	std::shared_ptr<UserInfo> GetUser(int uid);
+	ErrorCodes UpdateUserProfile(int uid, const ProfileUpdate& changes, ProfileResult& result);
 	ErrorCodes ApplyFriend(int from, int to, const std::string& message, const std::string& remark);
 	ErrorCodes ApproveFriend(int recipient, int applicant, const std::string& remark, FriendApproval& result);
 	bool GetApprovalNotice(const ApprovalRef& ref, FriendApproval& notice);

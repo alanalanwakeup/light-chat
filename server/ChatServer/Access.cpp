@@ -42,6 +42,11 @@ std::string FriendText(const std::string& input) {
     return value.find_first_of("\r\n") == std::string::npos ? value : std::string{};
 }
 
+std::string ProfileName(const std::string& input) {
+    auto name = FriendText(input);
+    return name.size() <= 64 ? name : std::string{};
+}
+
 std::int64_t ApplicationCursor(const Json::Value& field) {
     if (!field.isString()) return -1;
     const auto text = field.asString();
@@ -115,6 +120,21 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
         return cursor("thread_id") ? Success : Error_Json;
     case ID_CREATE_PRIVATE_CHAT_REQ:
         return positive("other_id") && body["other_id"].asInt() != uid ? Success : UidInvalid;
+    case ID_UPDATE_USER_PROFILE_REQ: {
+        const bool name = body.isMember("name");
+        const bool sex = body.isMember("sex");
+        const bool id = body.isMember("lightchat_id");
+        if ((!name && !sex && !id) || body.size() != 1u + name + sex + id) return Error_Json;
+        if (id) {
+            if (!body["lightchat_id"].isString()) return Error_Json;
+            const auto value = body["lightchat_id"].asString();
+            if (value.size() < 8 || value.size() > 12 ||
+                value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos) return Error_Json;
+        }
+        if (name && (!body["name"].isString() || ProfileName(body["name"].asString()).empty())) return Error_Json;
+        if (sex && (!integer("sex") || body["sex"].asInt() < 0 || body["sex"].asInt() > 2)) return Error_Json;
+        return Success;
+    }
     case ID_DELETE_FRIEND_REQ:
         if (!positive("friend_id") || body["friend_id"].asInt() == uid) return UidInvalid;
         return body.size() == 2 ? Success : Error_Json;

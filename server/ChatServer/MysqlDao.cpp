@@ -11,54 +11,104 @@ MysqlDao::~MysqlDao() {
 	pool_->Close();
 }
 
-std::shared_ptr<UserInfo> MysqlDao::GetUser(int uid)
-{
+namespace {
+bool ReadUser(sql::Connection& con, int uid, UserInfo& user) {
+	std::unique_ptr<sql::PreparedStatement> pstmt(con.prepareStatement(
+		"SELECT email, name, lightchat_id, `desc`, sex, icon, "
+		"DATE_FORMAT(lightchat_id_updated_at, '%Y-%m-%d') AS lightchat_id_updated_at_date, "
+		"DATE_FORMAT(DATE_ADD(lightchat_id_updated_at, INTERVAL 365 DAY), '%Y-%m-%d') AS lightchat_id_next_update_date "
+		"FROM user WHERE uid = ?"));
+	pstmt->setInt(1, uid);
+	std::unique_ptr<sql::ResultSet> row(pstmt->executeQuery());
+	if (!row->next()) return false;
+	user.uid = uid;
+	user.email = row->getString("email");
+	user.name = row->getString("name");
+	user.lightchat_id = row->getString("lightchat_id");
+	if (!row->isNull("lightchat_id_updated_at_date")) {
+		user.lightchat_id_updated_at = row->getString("lightchat_id_updated_at_date");
+	}
+	if (!row->isNull("lightchat_id_next_update_date")) {
+		user.lightchat_id_next_update_date = row->getString("lightchat_id_next_update_date");
+	}
+	user.desc = row->getString("desc");
+	user.sex = row->getInt("sex");
+	user.icon = row->getString("icon");
+	return true;
+}
+
+// 在本人行锁内取旧 ID，用同一份记录判断是否需要更新日期及删除缓存。
+ErrorCodes CheckIdChange(sql::Connection& con, int uid, const std::string& id, ProfileResult& result) {
+	std::unique_ptr<sql::PreparedStatement> lock(con.prepareStatement(
+		"SELECT lightchat_id, DATEDIFF(CURDATE(), lightchat_id_updated_at) < 365 AS limited "
+		"FROM user WHERE uid = ? FOR UPDATE"));
+	lock->setInt(1, uid);
+	std::unique_ptr<sql::ResultSet> row(lock->executeQuery());
+	if (!row->next()) return UidInvalid;
+	const auto current = row->getString("lightchat_id").asStdString();
+	if (current == id) return Success;
+	const bool limited = !row->isNull("limited") && row->getBoolean("limited");
+
+	std::unique_ptr<sql::PreparedStatement> owner(con.prepareStatement(
+		"SELECT uid FROM user WHERE lightchat_id = ?"));
+	owner->setString(1, id);
+	std::unique_ptr<sql::ResultSet> match(owner->executeQuery());
+	if (match->next() && match->getInt("uid") != uid) return LightChatIdExist;
+	if (limited) {
+		return ReadUser(con, uid, result.user) ? LightChatIdUpdateLimited : UidInvalid;
+	}
+	result.previous_lightchat_id = current;
+	return Success;
+}
+}
+
+std::shared_ptr<UserInfo> MysqlDao::GetUser(int uid) {
 	auto con = pool_->getConnection();
-	if (con == nullptr) {
-		return nullptr;
-	}
-
-	Defer defer([this, &con]() {
-		pool_->returnConnection(std::move(con));
-		});
-
+	if (!con) return nullptr;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
 	try {
-		// 准备SQL语句
-
-		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(
-			"SELECT email, name, lightchat_id, `desc`, sex, icon, "
-			"DATE_FORMAT(lightchat_id_updated_at, '%Y-%m-%d') AS lightchat_id_updated_at_date, "
-			"DATE_FORMAT(DATE_ADD(lightchat_id_updated_at, INTERVAL 365 DAY), '%Y-%m-%d') AS lightchat_id_next_update_date "
-			"FROM user WHERE uid = ?"));
-		pstmt->setInt(1, uid); // 将uid替换为你要查询的uid
-
-		// 执行查询
-		std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
-		std::shared_ptr<UserInfo> user_ptr = nullptr;
-		// 遍历结果集
-		while (res->next()) {
-			user_ptr.reset(new UserInfo);
-			user_ptr->email = res->getString("email");
-			user_ptr->name = res->getString("name");
-			user_ptr->lightchat_id = res->getString("lightchat_id");
-			if (!res->isNull("lightchat_id_updated_at_date")) {
-				user_ptr->lightchat_id_updated_at = res->getString("lightchat_id_updated_at_date");
-			}
-			if (!res->isNull("lightchat_id_next_update_date")) {
-				user_ptr->lightchat_id_next_update_date = res->getString("lightchat_id_next_update_date");
-			}
-			user_ptr->desc = res->getString("desc");
-			user_ptr->sex = res->getInt("sex");
-			user_ptr->icon = res->getString("icon");
-			user_ptr->uid = uid;
-			break;
-		}
-		return user_ptr;
-	}
-	catch (sql::SQLException& e) {
-		std::cerr << "MySQL error code: " << e.getErrorCode()
-			<< ", SQLState: " << e.getSQLState() << std::endl;
+		auto user = std::make_shared<UserInfo>();
+		return ReadUser(*con, uid, *user) ? user : nullptr;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
 		return nullptr;
+	}
+}
+
+ErrorCodes MysqlDao::UpdateUserProfile(int uid, const ProfileUpdate& changes, ProfileResult& result) {
+	auto con = pool_->getConnection();
+	if (!con) return ProfileUpdateFailed;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		con->setAutoCommit(false);
+		if (changes.lightchat_id) {
+			const auto status = CheckIdChange(*con, uid, *changes.lightchat_id, result);
+			if (status != Success) return status;
+		}
+		const bool change_id = !result.previous_lightchat_id.empty();
+		if (changes.name || changes.sex || change_id) {
+			std::unique_ptr<sql::PreparedStatement> update(con->prepareStatement(
+				"UPDATE user SET name = IF(?, ?, name), sex = IF(?, ?, sex), "
+				"lightchat_id = IF(?, ?, lightchat_id), "
+				"lightchat_id_updated_at = IF(?, CURDATE(), lightchat_id_updated_at) WHERE uid = ?"));
+			update->setBoolean(1, changes.name.has_value());
+			update->setString(2, changes.name.value_or(""));
+			update->setBoolean(3, changes.sex.has_value());
+			update->setInt(4, changes.sex.value_or(0));
+			update->setBoolean(5, change_id);
+			update->setString(6, changes.lightchat_id.value_or(""));
+			update->setBoolean(7, change_id);
+			update->setInt(8, uid);
+			update->executeUpdate();
+		}
+		if (!ReadUser(*con, uid, result.user)) return UidInvalid;
+		con->commit();
+		return Success;
+	} catch (const sql::SQLException& e) {
+		// 两个账号可同时通过占用检查，最终以唯一键为准。
+		if (e.getErrorCode() == 1062 && changes.lightchat_id) return LightChatIdExist;
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return ProfileUpdateFailed;
 	}
 }
 

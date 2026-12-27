@@ -1,5 +1,6 @@
 #include "Access.h"
 #include "HistoryPage.h"
+#include "TcpFrame.h"
 #include "ApplicationPage.h"
 #include "Auth.h"
 #include "LogicSystem.h"
@@ -112,6 +113,8 @@ void LogicSystem::RegisterCallBacks() {
 
 	_fun_callbacks[ID_LOAD_CHAT_MSG_REQ] = std::bind(&LogicSystem::LoadChatMsg, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
+	_fun_callbacks[ID_UPDATE_USER_PROFILE_REQ] = std::bind(&LogicSystem::UpdateUserProfile, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
 	_fun_callbacks[ID_MARK_THREAD_READ_REQ] = std::bind(&LogicSystem::MarkThreadRead, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 	_fun_callbacks[ID_UPDATE_FRIEND_REMARK_REQ] = std::bind(&LogicSystem::UpdateFriendRemark, this,
@@ -123,6 +126,24 @@ void LogicSystem::RegisterCallBacks() {
 }
 
 namespace {
+// 登录和资料修改使用相同的缓存字段。MySQL 为准，缓存写入失败不撤销已经提交的修改。
+Json::Value CacheProfile(const UserInfo& user) {
+	Json::Value profile;
+	profile["uid"] = user.uid;
+	profile["name"] = user.name;
+	profile["email"] = user.email;
+	profile["lightchat_id"] = user.lightchat_id;
+	profile["lightchat_id_updated_at"] = user.lightchat_id_updated_at;
+	profile["lightchat_id_next_update_date"] = user.lightchat_id_next_update_date;
+	profile["desc"] = user.desc;
+	profile["sex"] = user.sex;
+	profile["icon"] = user.icon;
+	const auto bytes = profile.toStyledString();
+	RedisMgr::GetInstance()->Set(USER_BASE_INFO + std::to_string(user.uid), bytes);
+	RedisMgr::GetInstance()->Set(NAME_INFO + user.lightchat_id, bytes);
+	return profile;
+}
+
 std::string ApplicationPage(int uid, std::int64_t after, const Json::Value* login = nullptr) {
 	lightchat::ApplicationRows rows;
 	const bool ok = MysqlMgr::GetInstance()->GetApplyList(uid, rows, after, lightchat::kApplicationsPerPage + 1);
@@ -150,22 +171,13 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json
 	rtvalue["error"] = lightchat::CheckTicket(success, token, token_value);
 	if (rtvalue["error"].asInt() != Success) return;
 
-	std::string base_key = USER_BASE_INFO + uid_str;
-	auto user_info = std::make_shared<UserInfo>();
-	bool b_base = GetBaseInfo(base_key, uid, user_info);
-	if (!b_base) {
-		rtvalue["error"] = ErrorCodes::UidInvalid;
+	auto user_info = MysqlMgr::GetInstance()->GetUser(uid);
+	if (!user_info) {
+		rtvalue["error"] = UidInvalid;
 		return;
 	}
-	rtvalue["uid"] = uid;
-	rtvalue["name"] = user_info->name;
-	rtvalue["email"] = user_info->email;
-	rtvalue["lightchat_id"] = user_info->lightchat_id;
-	rtvalue["lightchat_id_updated_at"] = user_info->lightchat_id_updated_at;
-	rtvalue["lightchat_id_next_update_date"] = user_info->lightchat_id_next_update_date;
-	rtvalue["desc"] = user_info->desc;
-	rtvalue["sex"] = user_info->sex;
-	rtvalue["icon"] = user_info->icon;
+	rtvalue = CacheProfile(*user_info);
+	rtvalue["error"] = Success;
 
 	auto server_name = ConfigMgr::Inst().GetValue("SelfServer", "Name");
 	{
@@ -341,30 +353,32 @@ void LogicSystem::HeartBeatHandler(std::shared_ptr<CSession> session, int uid, c
 	session->Send(rtvalue.toStyledString(), ID_HEARTBEAT_RSP);
 }
 
-bool LogicSystem::GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo>& userinfo)
-{
-	std::shared_ptr<UserInfo> user_info = nullptr;
-	user_info = MysqlMgr::GetInstance()->GetUser(uid);
-	if (user_info == nullptr) {
-		return false;
+void LogicSystem::UpdateUserProfile(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	ProfileUpdate changes;
+	if (root.isMember("name")) changes.name = lightchat::ProfileName(root["name"].asString());
+	if (root.isMember("sex")) changes.sex = root["sex"].asInt();
+	if (root.isMember("lightchat_id")) changes.lightchat_id = root["lightchat_id"].asString();
+	ProfileResult result;
+	const auto error = MysqlMgr::GetInstance()->UpdateUserProfile(uid, changes, result);
+	Json::Value response;
+	if (error == Success) {
+		if (!result.previous_lightchat_id.empty()) {
+			RedisMgr::GetInstance()->Del(NAME_INFO + result.previous_lightchat_id);
+		}
+		response = CacheProfile(result.user);
+		response.removeMember("email");
+	} else if (error == LightChatIdUpdateLimited) {
+		response["lightchat_id_updated_at"] = result.user.lightchat_id_updated_at;
+		response["lightchat_id_next_update_date"] = result.user.lightchat_id_next_update_date;
 	}
-
-	userinfo = user_info;
-
-	Json::Value redis_root;
-	redis_root["uid"] = uid;
-	redis_root["name"] = userinfo->name;
-	redis_root["email"] = userinfo->email;
-	redis_root["lightchat_id"] = userinfo->lightchat_id;
-	redis_root["lightchat_id_updated_at"] = userinfo->lightchat_id_updated_at;
-	redis_root["lightchat_id_next_update_date"] = userinfo->lightchat_id_next_update_date;
-	redis_root["desc"] = userinfo->desc;
-	redis_root["sex"] = userinfo->sex;
-	redis_root["icon"] = userinfo->icon;
-	RedisMgr::GetInstance()->Set(base_key, redis_root.toStyledString());
-	RedisMgr::GetInstance()->Set(NAME_INFO + userinfo->lightchat_id, redis_root.toStyledString());
-
-	return true;
+	response["error"] = error;
+	auto bytes = response.toStyledString();
+	if (bytes.size() > lightchat::frame::kMaxBodySize) {
+		response.removeMember("icon");
+		response.removeMember("desc");
+		bytes = response.toStyledString();
+	}
+	session->Send(bytes, ID_UPDATE_USER_PROFILE_RSP);
 }
 
 void LogicSystem::LoadApplications(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {

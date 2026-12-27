@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 struct UserInfo {
@@ -14,6 +15,17 @@ struct UserInfo {
 	int sex;
 	std::string icon;
 	std::string remark;
+};
+
+struct ProfileUpdate {
+	std::optional<std::string> name;
+	std::optional<int> sex;
+	std::optional<std::string> lightchat_id;
+};
+
+struct ProfileResult {
+	UserInfo user;
+	std::string previous_lightchat_id;
 };
 
 struct SearchResult {
