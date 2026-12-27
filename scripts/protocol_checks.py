@@ -142,3 +142,24 @@ def verify_protocol(db, connect, ticket, check, sensitive, log):
     outsider = login(10)
     check("非成员不能读取双方历史",
           request(outsider, 1029, {"thread_id": 9, "message_id": 0}) == {"error": 1011})
+
+    # 单条能正常收发，三条的 UTF-8 正文相加已超过一个 TCP 帧。
+    long_texts = []
+    for n in range(3):
+        text = {"unique_id": f"long-{n}", "content": marker + str(n) + "晴" * 4000}
+        ack = request(a, 1017, {"fromuid": 7, "touid": 8, "thread_id": 9, "text_array": [text]})
+        check(f"长文本 {n + 1} 收发一致", ack.get("error") == 0 and response(b, 1019) == ack)
+        long_texts.append((ack["chat_datas"][0]["message_id"], text["content"]))
+    cursor = 51
+    restored = []
+    for _ in long_texts:
+        page = request(b, 1029, {"thread_id": 9, "message_id": cursor})
+        rows = page.get("chat_datas", [])
+        if (not rows or page.get("error") != 0 or page["last_message_id"] != rows[-1]["msg_id"]
+                or page["last_message_id"] <= cursor):
+            raise RuntimeError("长文本历史页游标无效")
+        restored.extend((row["msg_id"], row["msg_content"]) for row in rows)
+        cursor = page["last_message_id"]
+        if not page["load_more"]:
+            break
+    check("长文本按帧容量分页且游标无遗漏", restored == long_texts and not page["load_more"])
