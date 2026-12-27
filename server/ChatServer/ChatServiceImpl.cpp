@@ -11,6 +11,15 @@ ChatServiceImpl::ChatServiceImpl()
 
 }
 
+Status ChatServiceImpl::NotifyAddFriend(ServerContext* context,
+	const message::AddFriendReq* request, message::AddFriendRsp* reply) {
+	reply->set_applyuid(request->applyuid());
+	reply->set_touid(request->touid());
+	const bool notified = UserMgr::GetInstance()->NotifyAddFriend(request->applyuid(), request->touid());
+	reply->set_error(notified ? Success : RPCFailed);
+	return Status::OK;
+}
+
 Status ChatServiceImpl::NotifyTextChatMsg(::grpc::ServerContext* context,
 	const TextChatMsgReq* request, TextChatMsgRsp* reply) {
 	//查找用户是否在本服务器

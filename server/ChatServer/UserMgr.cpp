@@ -1,5 +1,7 @@
 #include "UserMgr.h"
 #include "CSession.h"
+#include "Access.h"
+#include "MysqlMgr.h"
 #include "RedisMgr.h"
 
 UserMgr:: ~ UserMgr(){
@@ -15,6 +17,20 @@ std::shared_ptr<CSession> UserMgr::GetSession(int uid)
 	}
 
 	return iter->second;
+}
+
+bool UserMgr::NotifyAddFriend(int from, int to) {
+	if (!GetSession(to)) return false;
+	// 同节点和跨节点都读取已提交的申请，不依赖 RPC 中的消息正文或备注。
+	const auto info = MysqlMgr::GetInstance()->LatestApplication(from, to);
+	if (!info) return false;
+	const auto notice = lightchat::FriendNotice(from, to, *info);
+	if (notice.isNull()) return false;
+	// 查库期间可能发生换端登录，按最新绑定投递。
+	const auto session = GetSession(to);
+	if (!session || session->IsClosed() || session->GetUserId() != to) return false;
+	session->Send(notice.toStyledString(), ID_NOTIFY_ADD_FRIEND_REQ);
+	return true;
 }
 
 std::size_t UserMgr::SessionCount() {

@@ -29,6 +29,24 @@ ChatGrpcClient::ChatGrpcClient()
 
 }
 
+void ChatGrpcClient::NotifyAddFriend(const std::string& node, int from, int to) {
+	auto peer = _pools.find(node);
+	if (peer == _pools.end()) return;
+	auto& pool = peer->second;
+	auto stub = pool->getConnection();
+	if (!stub) return;
+	Defer release([&]() { pool->returnConnection(std::move(stub)); });
+
+	message::AddFriendReq request;
+	request.set_applyuid(from);
+	request.set_touid(to);
+	message::AddFriendRsp reply;
+	ClientContext context;
+	context.set_deadline(std::chrono::system_clock::now() + std::chrono::seconds(2));
+	// 申请已经提交。通知失败时由下次登录补取，不自动重试。
+	stub->NotifyAddFriend(&context, request, &reply);
+}
+
 TextChatMsgRsp ChatGrpcClient::NotifyTextChatMsg(std::string server_ip,
 	const TextChatMsgReq& req, const Json::Value& rtvalue) {
 

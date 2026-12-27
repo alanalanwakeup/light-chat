@@ -1,9 +1,23 @@
 #include "Access.h"
 #include "Auth.h"
+#include "data.h"
 #include <boost/locale/utf.hpp>
 #include <charconv>
 
 namespace lightchat {
+
+Json::Value FriendNotice(int from, int to, const ApplyInfo& info) {
+    if (from <= 0 || to <= 0 || from == to || info._uid != from || info._status != 0) return {};
+    Json::Value notice;
+    notice["error"] = Success;
+    notice["applyuid"] = from;
+    notice["name"] = info._name;
+    notice["desc"] = info._desc;
+    notice["icon"] = info._icon;
+    notice["sex"] = info._sex;
+    notice["lightchat_id"] = info._lightchat_id;
+    return notice;
+}
 
 std::string FriendText(const std::string& input) {
     namespace utf = boost::locale::utf;

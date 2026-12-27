@@ -91,6 +91,7 @@ public:
 
 	}
 
+	void NotifyAddFriend(const std::string& node, int from, int to);
 	TextChatMsgRsp NotifyTextChatMsg(std::string server_ip, const TextChatMsgReq& req, const Json::Value& rtvalue);
 	KickUserRsp NotifyKickUser(std::string server_ip, const KickUserReq& req);
 private:

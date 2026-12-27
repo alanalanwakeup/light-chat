@@ -4,7 +4,12 @@
 #include <functional>
 #include <string>
 
+struct ApplyInfo;
+
 namespace lightchat {
+
+// 1011 只展示该申请人最新的待处理记录。
+Json::Value FriendNotice(int from, int to, const ApplyInfo& info);
 
 // 只有私聊成员才能查到另一方的 UID。查询失败和非成员都返回 0。
 using FindPeer = std::function<int(int thread, int uid)>;

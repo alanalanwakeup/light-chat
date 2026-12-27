@@ -20,6 +20,13 @@ ErrorCodes MysqlMgr::ApplyFriend(int from, int to, const std::string& message, c
 	return _dao.ApplyFriend(from, to, message, remark);
 }
 
+std::shared_ptr<ApplyInfo> MysqlMgr::LatestApplication(int from, int to) {
+	if (from <= 0 || to <= 0 || from == to) return nullptr;
+	std::vector<std::shared_ptr<ApplyInfo>> entries;
+	if (!_dao.GetApplyList(to, entries, 0, 1, from) || entries.empty()) return nullptr;
+	return entries.front();
+}
+
 bool MysqlMgr::GetApplyList(int touid,
 	std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit) {
 

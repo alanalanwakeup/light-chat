@@ -513,6 +513,15 @@ void LogicSystem::ApplyFriend(std::shared_ptr<CSession> session, int uid, const 
 	Json::Value response;
 	response["error"] = error;
 	session->Send(response.toStyledString(), ID_ADD_FRIEND_RSP);
+	if (error != Success) return;
+
+	std::string node;
+	if (!RedisMgr::GetInstance()->Get(USERIPPREFIX + std::to_string(target), node)) return;
+	if (node == ConfigMgr::Inst()["SelfServer"]["Name"]) {
+		UserMgr::GetInstance()->NotifyAddFriend(uid, target);
+	} else {
+		ChatGrpcClient::GetInstance()->NotifyAddFriend(node, uid, target);
+	}
 }
 
 void LogicSystem::UpdateFriendRemark(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {

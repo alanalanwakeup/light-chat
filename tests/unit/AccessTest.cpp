@@ -1,5 +1,6 @@
 #include "Access.h"
 #include "Auth.h"
+#include "data.h"
 #include "ConnectionPool.h"
 #include <gtest/gtest.h>
 #include <stdexcept>
@@ -18,6 +19,19 @@ ErrorCodes Check(int uid, short message, const std::string& data) {
     Json::Value root;
     if (!ParseObject(data, root)) return Error_Json;
     return Authorize(uid, message, root, PrivatePeer);
+}
+
+TEST(Access, FriendNoticeOnlyIncludesPendingApplicationAndPublicFields) {
+    ApplyInfo info(10, "Ten", "我是 Ten", "", "demoten", 0, 0);
+    Json::Value expected;
+    ASSERT_TRUE(ParseObject(R"({"error":0,"applyuid":10,"name":"Ten","desc":"我是 Ten",
+                               "icon":"","sex":0,"lightchat_id":"demoten"})", expected));
+    EXPECT_EQ(FriendNotice(10, 8, info), expected);
+    EXPECT_TRUE(FriendNotice(7, 8, info).isNull());
+    EXPECT_TRUE(FriendNotice(10, 10, info).isNull());
+    EXPECT_TRUE(FriendNotice(10, 0, info).isNull());
+    info._status = 1;
+    EXPECT_TRUE(FriendNotice(10, 8, info).isNull());
 }
 
 TEST(Gateway, RequiresStringFields) {

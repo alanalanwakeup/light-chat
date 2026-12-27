@@ -21,6 +21,9 @@ class ChatServiceImpl final: public ChatService::Service
 {
 public:
 	ChatServiceImpl();
+	Status NotifyAddFriend(ServerContext* context,
+		const message::AddFriendReq* request, message::AddFriendRsp* reply) override;
+
 	Status NotifyTextChatMsg(::grpc::ServerContext* context,
 		const TextChatMsgReq* request, TextChatMsgRsp* response) override;
 

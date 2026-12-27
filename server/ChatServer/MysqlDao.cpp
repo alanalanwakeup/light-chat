@@ -143,7 +143,7 @@ ErrorCodes MysqlDao::ApplyFriend(int from, int to, const std::string& message, c
 	}
 }
 
-bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit) {
+bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit, int from) {
 	auto con = pool_->getConnection();
 	if (con == nullptr) {
 		return false;
@@ -161,7 +161,8 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 			"select apply.from_uid, apply.descs, user.name, "
 			"case when peer.self_id is null then apply.status else 1 end as status, "
 			"user.lightchat_id, user.sex, user.icon from friend_apply as apply "
-			"join (select from_uid, max(id) as max_id from friend_apply where to_uid = ? and id > ? group by from_uid) latest "
+			"join (select from_uid, max(id) as max_id from friend_apply where to_uid = ? and id > ? "
+			"and (? = 0 or from_uid = ?) group by from_uid) latest "
 			"on apply.from_uid = latest.from_uid and apply.id = latest.max_id "
 			"join user on apply.from_uid = user.uid "
 			"left join friend mine on mine.self_id=apply.to_uid and mine.friend_id=apply.from_uid and mine.status=1 "
@@ -170,8 +171,11 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 
 		pstmt->setInt(1, touid); // 将uid替换为你要查询的uid
 		pstmt->setInt(2, begin); // 起始id
-		pstmt->setInt(3, touid);
-		pstmt->setInt(4, limit); //偏移量
+		// 登录取所有申请人，在线通知只取指定申请人，不受登录页大小限制。
+		pstmt->setInt(3, from);
+		pstmt->setInt(4, from);
+		pstmt->setInt(5, touid);
+		pstmt->setInt(6, limit);
 		// 执行查询
 		std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
 		// 遍历结果集
