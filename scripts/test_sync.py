@@ -16,6 +16,27 @@ class SyncTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(receiver.allowed("web/" + name))
 
+    def test_qt_assets_are_explicit(self):
+        self.assertTrue(receiver.allowed("web/src/qt/figure_mainwindow.jpg"))
+        self.assertTrue(receiver.allowed("web/src/qt/chat_icon.png"))
+        for name in ("web/src/qt/head_6.jpg", "web/src/qt/new.png", "web/src/head_1.jpg",
+                     "web/src/qt/../head_1.jpg", "web/src/qt/config.ts"):
+            with self.subTest(name=name):
+                self.assertFalse(receiver.allowed(name))
+
+    def test_only_original_assets_can_be_synced(self):
+        name = "web/src/qt/chat_icon.png"
+        image = b"\x89PNG\0example"
+        expected = receiver.digest(image)
+        with patch.dict(receiver.QT_ASSETS, {name: expected}):
+            client.check_content(name, image)
+            with self.assertRaises(ValueError):
+                client.check_content(name, image + b"changed")
+            with self.assertRaises(ValueError):
+                client.check_content("web/src/style.css", image)
+            with self.assertRaises(ValueError):
+                receiver.plan(Path("src"), {}, {name: receiver.digest(b"changed")})
+
     def test_web_exclusions(self):
         for name in (".env", ".npmrc", "package.local.json", "private.json", "config.ts",
                      "src/config.ts", "src/secret.ts", "src/local.ts", "src/data.private.ts",
