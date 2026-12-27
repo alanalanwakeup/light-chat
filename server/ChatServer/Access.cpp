@@ -1,6 +1,7 @@
 #include "Access.h"
 #include "Auth.h"
 #include <boost/locale/utf.hpp>
+#include <charconv>
 
 namespace lightchat {
 
@@ -27,6 +28,13 @@ std::string FriendRemark(const std::string& input) {
     return value.find_first_of("\r\n") == std::string::npos ? value : std::string{};
 }
 
+int SearchFallbackUid(const std::string& key) {
+    int id = 0;
+    const auto end = key.data() + key.size();
+    const auto result = std::from_chars(key.data(), end, id);
+    return result.ec == std::errc{} && result.ptr == end && id > 0 ? id : 0;
+}
+
 ErrorCodes CheckTicket(bool found, const std::string& supplied, const std::string& stored) {
     if (!found) return UidInvalid;
     return Matches(supplied, stored) ? Success : TokenInvalid;
@@ -51,6 +59,15 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
     }
     const auto denied = message == ID_TEXT_CHAT_MSG_REQ ? FriendRelationInvalid : UidInvalid;
     if (uid <= 0) return denied;
+    // 旧版 1007 的 uid 是待查的字符串，查询人只取自已登录的连接。
+    if (message == ID_SEARCH_USER_REQ) {
+        if (body.size() != 1 || !body["uid"].isString()) return Error_Json;
+        const auto key = body["uid"].asString();
+        if (key.empty() || key.size() > 20 ||
+            key.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                != std::string::npos) return UidInvalid;
+        return Success;
+    }
     // 历史请求的旧协议可省略 uid。其他请求必须包含各自的身份字段。
     for (auto key : {"uid", "fromuid"}) {
         if (body.isMember(key) && (!integer(key) || body[key].asInt() != uid)) return denied;

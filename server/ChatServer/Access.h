@@ -11,6 +11,8 @@ using FindPeer = std::function<int(int thread, int uid)>;
 ErrorCodes Authorize(int uid, short message, const Json::Value& body, const FindPeer& peer);
 // 去掉首尾空白，非单行、编码错误、空值或超过 255 字节时返回空串。
 std::string FriendRemark(const std::string& input);
+// 仅供完整 LightChat ID 未命中时回退。没有有效的正数编号时返回 0。
+int SearchFallbackUid(const std::string& key);
 ErrorCodes CheckTicket(bool found, const std::string& supplied, const std::string& stored);
 
 } // namespace lightchat

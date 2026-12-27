@@ -9,6 +9,7 @@ public:
 	MysqlDao();
 	~MysqlDao();
 	std::shared_ptr<UserInfo> GetUser(int uid);
+	ErrorCodes SearchUser(int self_id, const std::string& key, SearchResult& result);
 	bool GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int offset, int limit );
 	bool GetFriendList(int self_id, std::vector<std::shared_ptr<UserInfo> >& user_info);
 	bool GetUserThreads(

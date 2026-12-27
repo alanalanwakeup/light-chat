@@ -85,6 +85,9 @@ void LogicSystem::RegisterCallBacks() {
 	_fun_callbacks[MSG_CHAT_LOGIN] = std::bind(&LogicSystem::LoginHandler, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
+	_fun_callbacks[ID_SEARCH_USER_REQ] = std::bind(&LogicSystem::SearchUser, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+
 	_fun_callbacks[ID_TEXT_CHAT_MSG_REQ] = std::bind(&LogicSystem::DealChatTextMsg, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
@@ -483,6 +486,22 @@ void LogicSystem::MarkThreadRead(std::shared_ptr<CSession> session,
 		return;
 	}
 }
+
+void LogicSystem::SearchUser(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	SearchResult target;
+	const auto error = MysqlMgr::GetInstance()->SearchUser(uid, root["uid"].asString(), target);
+	Json::Value response;
+	response["error"] = error;
+	if (error == Success) {
+		response["uid"] = target.uid;
+		response["name"] = target.name;
+		response["lightchat_id"] = target.lightchat_id;
+		response["sex"] = target.sex;
+		response["relation_active"] = target.relation_active;
+	}
+	session->Send(response.toStyledString(), ID_SEARCH_USER_RSP);
+}
+
 void LogicSystem::UpdateFriendRemark(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
 	const auto friend_id = root["friend_id"].asInt();
 	const auto remark = lightchat::FriendRemark(root["remark"].asString());

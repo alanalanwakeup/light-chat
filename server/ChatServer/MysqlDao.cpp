@@ -1,4 +1,5 @@
 #include "MysqlDao.h"
+#include "Access.h"
 #include "ConfigMgr.h"
 #include <algorithm>
 
@@ -56,6 +57,37 @@ std::shared_ptr<UserInfo> MysqlDao::GetUser(int uid)
 		std::cerr << "MySQL error code: " << e.getErrorCode()
 			<< ", SQLState: " << e.getSQLState() << std::endl;
 		return nullptr;
+	}
+}
+
+ErrorCodes MysqlDao::SearchUser(int self_id, const std::string& key, SearchResult& result) {
+	auto con = pool_->getConnection();
+	if (!con) return LOAD_CHAT_FAILED;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		// 数字也可能是完整 ID。优先取唯一键命中的用户，在同一份快照中核对双向关系。
+		std::unique_ptr<sql::PreparedStatement> query(con->prepareStatement(
+			"SELECT u.uid, u.name, u.lightchat_id, u.sex, "
+			"EXISTS (SELECT 1 FROM friend mine JOIN friend peer "
+			"ON peer.self_id = mine.friend_id AND peer.friend_id = mine.self_id "
+			"WHERE mine.self_id = ? AND mine.friend_id = u.uid "
+			"AND mine.status = 1 AND peer.status = 1) AS relation_active "
+			"FROM user u WHERE u.uid = COALESCE("
+			"(SELECT uid FROM user WHERE lightchat_id = ?), NULLIF(?, 0))"));
+		query->setInt(1, self_id);
+		query->setString(2, key);
+		query->setInt(3, lightchat::SearchFallbackUid(key));
+		std::unique_ptr<sql::ResultSet> row(query->executeQuery());
+		if (!row->next()) return UidInvalid;
+		result.uid = row->getInt("uid");
+		result.name = row->getString("name");
+		result.lightchat_id = row->getString("lightchat_id");
+		result.sex = row->getInt("sex");
+		result.relation_active = result.uid != self_id && row->getBoolean("relation_active");
+		return Success;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return LOAD_CHAT_FAILED;
 	}
 }
 

@@ -28,6 +28,7 @@ private:
 	void DealMsg();
 	void RegisterCallBacks();
 	void LoginHandler(shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void SearchUser(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void DealChatTextMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void HeartBeatHandler(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	bool GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo> &userinfo);

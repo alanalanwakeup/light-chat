@@ -16,6 +16,14 @@ struct UserInfo {
 	std::string remark;
 };
 
+struct SearchResult {
+	int uid = 0;
+	std::string name;
+	std::string lightchat_id;
+	int sex = 0;
+	bool relation_active = false;
+};
+
 struct ApplyInfo {
 	ApplyInfo(int uid, std::string name, std::string desc,
 		std::string icon, std::string lightchat_id, int sex, int status,

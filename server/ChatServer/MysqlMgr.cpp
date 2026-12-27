@@ -12,6 +12,10 @@ std::shared_ptr<UserInfo> MysqlMgr::GetUser(int uid)
 	return _dao.GetUser(uid);
 }
 
+ErrorCodes MysqlMgr::SearchUser(int self_id, const std::string& key, SearchResult& result) {
+	return _dao.SearchUser(self_id, key, result);
+}
+
 bool MysqlMgr::GetApplyList(int touid,
 	std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit) {
 
