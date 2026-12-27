@@ -1,5 +1,6 @@
 """本机离线检查远端入口的结果判定与调用边界。"""
 
+import configparser
 import contextlib
 import io
 from pathlib import Path
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
+import auth_checks
 import remote
 import remote_runner as runner
 import sync_source
@@ -81,6 +83,39 @@ class TestVitestReports(unittest.TestCase):
             self.result(numTotalTests=None)
 
 
+class TestNodeConfigs(unittest.TestCase):
+    @staticmethod
+    def parse(data):
+        config = configparser.ConfigParser()
+        config.read_string(data)
+        return config
+
+    def test_single_node_has_no_peers(self):
+        nodes = {"node_a": 9100}
+        config = self.parse(auth_checks.chat_config("/test", nodes, "node_a"))
+        self.assertEqual(config["SelfServer"]["Port"], "9100")
+        self.assertEqual(config["PeerServer"]["Servers"], "")
+        self.assertEqual(config.sections(), ["SelfServer", "PeerServer"])
+
+    def test_routing_ports_and_peer_sockets_are_distinct(self):
+        nodes = {"node_a": 9100, "node_b": 9200}
+        routes = self.parse(auth_checks.node_list(nodes))
+        self.assertEqual(routes["chatservers"]["Name"], "node_a,node_b")
+        configs = {name: self.parse(auth_checks.chat_config("/test", nodes, name)) for name in nodes}
+        for name, peer in (("node_a", "node_b"), ("node_b", "node_a")):
+            config = configs[name]
+            self.assertEqual(routes[name]["Name"], name)
+            self.assertEqual(routes[name]["Host"], "127.0.0.1")
+            self.assertEqual(routes[name].getint("Port"), nodes[name])
+            self.assertEqual(config["SelfServer"]["Name"], name)
+            self.assertEqual(config["SelfServer"]["Port"], routes[name]["Port"])
+            self.assertEqual(config["PeerServer"]["Servers"], peer)
+            self.assertEqual(config[peer]["Name"], peer)
+            self.assertNotIn("Port", config[peer])
+            self.assertEqual(config[peer]["RPCSocket"], configs[peer]["SelfServer"]["RPCSocket"])
+            self.assertNotEqual(config[peer]["RPCSocket"], config["SelfServer"]["RPCSocket"])
+
+
 class TestClient(unittest.TestCase):
     @patch("remote.socket.socket")
     @patch("remote.subprocess.check_output", return_value=b"43120 43121\n")
@@ -124,7 +159,7 @@ class TestClient(unittest.TestCase):
     @patch("remote.invoke", return_value=5)
     @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
     def test_integration_propagates_failure(self, sync, invoke):
-        for action in ("auth", "protocol", "websocket"):
+        for action in ("auth", "protocol", "websocket", "cluster"):
             with self.subTest(action=action):
                 self.assertEqual(remote.main([action, "--config", "Release"]), 5)
                 sync.assert_called_with(dry_run=False)
@@ -144,15 +179,17 @@ class TestClient(unittest.TestCase):
 
     @patch("remote.subprocess.run", return_value=Mock(returncode=0))
     def test_only_integrations_send_storage_helpers(self, run):
-        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser"):
+        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser", "cluster"):
             with self.subTest(action=action):
                 remote.invoke(["ssh"], {"action": action}, {})
                 program = run.call_args.kwargs["input"]
                 compile(program, "<remote>", "exec")
+                integration = action in ("auth", "protocol", "websocket", "browser", "cluster")
                 for helper in (b"class Storage:", b"def verify_storage(", b"def run_integration("):
-                    self.assertEqual(helper in program, action in ("auth", "protocol", "websocket", "browser"))
+                    self.assertEqual(helper in program, integration)
                 self.assertEqual(b"def verify_protocol(" in program, action == "protocol")
                 self.assertEqual(b"def verify_websocket(" in program, action == "websocket")
+                self.assertEqual(b"def verify_cluster(" in program, action == "cluster")
                 self.assertEqual(b"def verify_browser(" in program, action == "browser")
                 self.assertEqual(b"chromium.launch(" in program, action == "browser")
 

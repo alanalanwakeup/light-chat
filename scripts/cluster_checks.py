@@ -1,0 +1,132 @@
+"""双节点实测。固定输入为私聊 9 和消息 41 至 45，输出仅记录检查名称。"""
+
+import time
+
+
+def verify_cluster(db, connect, ticket, check, marker):
+    db.sql("ALTER TABLE chat_message AUTO_INCREMENT=41", "lightchat")
+    counts = "HMGET logincount node_a node_b"
+    clients = {}
+    tickets = {}
+    expected = []
+
+    def wait_for(label, commands, values):
+        # TCP 断开、移除路由和释放节点计数分别发生，等三者都完成再申请新节点。
+        deadline = time.monotonic() + 8
+        while db.redis(commands) != values:
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"等待超时 {label}")
+            time.sleep(0.05)
+        check(label, True)
+
+    def login(uid, node, *, reconnect=False):
+        auth = tickets[uid] if reconnect else ticket(uid, {7: "seven", 8: "eight", 10: "ten"}[uid], node)
+        sock = connect(node)
+        reply = request(sock, 1005, auth)
+        check(f"{uid} 在 {node} 登录并登记路由",
+              reply.get("error") == 0 and reply.get("uid") == uid
+              and db.redis(f"GET uip_{uid}\nEXISTS usession_{uid}") == [node, "1"])
+        clients[uid], tickets[uid] = sock, auth
+
+    def replace(uid, old_node, new_node):
+        old, previous = clients[uid], tickets[uid]
+        original = db.redis(f"GET usession_{uid}")
+        login(uid, new_node)
+        label = f"{uid} 从 {old_node} 到 {new_node}"
+        check(f"{label} 旧连接收到下线通知", response(old, 1021) == {"error": 0, "uid": uid})
+        # 1021 后旧连接可能仍在等待下一次读取。它不能再处理心跳。
+        try:
+            old.sendall(frame(1023, {"fromuid": uid}))
+            closed = old.recv(1) == b""
+        except (ConnectionResetError, BrokenPipeError):
+            closed = True
+        old.close()
+        check(f"{label} 旧连接已失效", closed)
+        with connect(old_node) as stale:
+            check(f"{label} 旧令牌失效", request(stale, 1005, previous) == {"error": 1010})
+        current = db.redis(f"GET usession_{uid}")
+        check(f"{label} 新会话仍可用", current != original and len(current) == 1 and current[0]
+              and db.redis(f"GET uip_{uid}") == [new_node]
+              and request(clients[uid], 1023, {"fromuid": uid}) == {"error": 0})
+
+    def send(mid, uid, peer):
+        text = {"unique_id": f"m{mid}", "content": f"{marker}合成🌙{mid}"}
+        route = {"fromuid": uid, "touid": peer, "thread_id": 9}
+        ack = request(clients[uid], 1017, {**route, "text_array": [text]})
+        rows = ack.get("chat_datas", [])
+        check(f"消息 {mid} 发送确认", len(rows) == 1 and rows[0].get("chat_time")
+              and ack == {**route, "error": 0, "chat_datas": [
+                  {**text, "message_id": mid, "status": 2, "chat_time": rows[0]["chat_time"]}]})
+        if peer in clients:
+            check(f"跨节点推送 {uid} 到 {peer} 与确认一致", response(clients[peer], 1019) == ack)
+        expected.append((mid, uid, peer, text["unique_id"], text["content"], rows[0]["chat_time"]))
+
+    def history(uid, cursor):
+        page = request(clients[uid], 1029, {"thread_id": 9, "message_id": cursor})
+        rows = page.get("chat_datas", [])
+        check(f"{uid} 从游标 {cursor} 补拉历史", page.get("error") == 0 and page["thread_id"] == 9
+              and page["last_message_id"] == expected[-1][0] and page["load_more"] is False
+              and [(m["msg_id"], m["sender"], m["msg_content"], m["chat_time"], m.get("client_id"))
+                   for m in rows] == [(mid, sender, text, stamp, key if sender == uid else None)
+                                       for mid, sender, _, key, text, stamp in expected if mid > cursor])
+
+    def mark(mid):
+        body = {"uid": 8, "thread_id": 9, "last_read_message_id": mid}
+        check(f"八号已读至 {mid}", request(clients[8], 1039, body) == {**body, "error": 0})
+
+    def unread(count):
+        reply = request(clients[8], 1025, {"uid": 8, "thread_id": 0})
+        check(f"八号未读 {count} 条", reply.get("error") == 0 and
+              [(r["thread_id"], r["latest_message_id"], r["unread_count"])
+               for r in reply.get("threads", [])] == [(9, 43, count)])
+
+    check("两节点初始计数为零", db.redis(counts) == ["0", "0"])
+    login(7, "node_a")
+    login(8, "node_b")
+    check("各节点一条连接", db.redis(counts) == ["1", "1"])
+    send(41, 7, 8)
+    send(42, 8, 7)
+    mark(42)
+
+    clients.pop(8).close()
+    wait_for("八号下线后仅七号在线", f"EXISTS uip_8 usession_8\nGET uip_7\n{counts}",
+             ["0", "node_a", "1", "0"])
+    send(43, 7, 8)
+    # 轮转下标此时指向 A，B 的负载更低，应优先分配 B。
+    login(8, "node_b")
+    unread(1)
+    history(8, 42)
+    mark(43)
+    unread(0)
+
+    # 负载相同时按 A、B 轮转。先在同节点替换，再跨节点交换两人的位置。
+    replace(7, "node_a", "node_a")
+    check("同节点替换未重复计数", db.redis(counts) == ["1", "1"])
+    replace(7, "node_a", "node_b")
+    check("跨节点替换转移连接计数", db.redis(counts) == ["0", "2"])
+    replace(8, "node_b", "node_a")
+    check("交换后各节点一条连接", db.redis(counts) == ["1", "1"])
+    # 与浏览器的断线重连相同，沿用原令牌和节点，不再次请求网关预留名额。
+    clients.pop(8).close()
+    wait_for("八号断线后释放 A 的计数", f"EXISTS uip_8 usession_8\n{counts}", ["0", "0", "1"])
+    login(8, "node_a", reconnect=True)
+    check("原令牌重连立即恢复节点计数", db.redis(counts) == ["1", "1"])
+
+    # 此时同负载轮到 B。若漏计 A 上的重连，StatusServer 会再次选 A。
+    login(10, "node_b")
+    check("第三个账号按轮转分配，原连接未漏计", db.redis(counts) == ["1", "2"])
+    clients.pop(10).close()
+    wait_for("第三个账号退出不影响私聊双方", f"EXISTS uip_10 usession_10\n{counts}", ["0", "1", "1"])
+    send(44, 7, 8)
+    send(45, 8, 7)
+    history(7, 0)
+    history(8, 0)
+    rows = db.sql("""
+        SELECT message_id,sender_id,recv_id,unique_id,content,created_at
+        FROM chat_message WHERE thread_id=9 ORDER BY message_id
+    """, "lightchat", "lightchat_app")
+    check("五条消息逐条匹配 MySQL", rows == ["\t".join(map(str, row)) for row in expected])
+    for client in clients.values():
+        client.close()
+    wait_for("两端退出后会话、路由和计数清零",
+             f"EXISTS usession_7 usession_8 uip_7 uip_8\n{counts}", ["0", "0", "0"])

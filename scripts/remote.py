@@ -16,6 +16,7 @@ def parse_args(argv):
     for action, help_text in (("build", "同步并编译"), ("test", "同步、编译并执行 CTest"),
                               ("auth", "编译后用临时存储运行三服务鉴权回归"),
                               ("protocol", "运行单节点协议与消息持久化验收"),
+                              ("cluster", "运行双节点分配、跨节点私聊和重复登录验收"),
                               ("websocket", "验证 WebSocket 适配、节点选择和会话隔离"),
                               ("browser", "构建前后端并在隔离浏览器中验证登录和会话")):
         command = commands.add_parser(action, help=help_text)
@@ -53,13 +54,13 @@ def runner_source():
 def invoke(ssh, options, hashes):
     # 参数随标准输入发送，不拼入 Shell 命令。
     code = runner_source()
-    if options["action"] in ("auth", "protocol", "websocket", "browser"):
+    if options["action"] in ("auth", "protocol", "websocket", "browser", "cluster"):
         for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
     if options["action"] == "browser":
         script = Path(__file__).with_name("browser_checks.mjs").read_text(encoding="utf-8")
         code += f"BROWSER_CHECKS = {script!r}\n"
-    if options["action"] in ("protocol", "websocket", "browser"):
+    if options["action"] in ("protocol", "websocket", "browser", "cluster"):
         name = options["action"] + "_checks.py"
         code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
     code += f"raise SystemExit(remote_main(sys.modules[__name__], {options!r}, {hashes!r}))\n"

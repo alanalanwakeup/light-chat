@@ -1,4 +1,4 @@
-"""在一次性私有目录运行三个真实进程。诊断输出只在内存里做泄漏检查。"""
+"""在一次性私有目录运行网关、状态服务和聊天节点。诊断输出只在内存里做泄漏检查。"""
 
 from contextlib import ExitStack, contextmanager
 import http.client
@@ -15,16 +15,30 @@ import threading
 HOST = "127.0.0.1"
 
 
-def ports():
-    with socket.socket() as gate, socket.socket() as chat:
-        for sock in (gate, chat):
+def ports(count):
+    with ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
             sock.bind((HOST, 0))
-        return gate.getsockname()[1], chat.getsockname()[1]
+        return [sock.getsockname()[1] for sock in sockets]
+
+
+def node_list(nodes):
+    # 网关和状态服务共用 TCP 端点，列表顺序决定首次同负载分配。
+    return "[chatservers]\nName=" + ",".join(nodes) + "\n" + "".join(
+        f"[{name}]\nName={name}\nHost={HOST}\nPort={port}\n" for name, port in nodes.items())
+
+
+def chat_config(state, nodes, name):
+    peers = [peer for peer in nodes if peer != name]
+    return (f"[SelfServer]\nName={name}\nHost={HOST}\nPort={nodes[name]}\n"
+            f"RPCSocket={state}/{name}.sock\n[PeerServer]\nServers={','.join(peers)}\n" +
+            "".join(f"[{peer}]\nName={peer}\nRPCSocket={state}/{peer}.sock\n" for peer in peers))
 
 
 @contextmanager
-def backend(bin_dir, db, name, config, ready, output):
-    cwd = db.state / name
+def backend(bin_dir, db, name, config, ready, output, instance=None):
+    cwd = db.state / (instance or name)
     cwd.mkdir(mode=0o700)
     (cwd / "config.ini").write_text(config)
     env = dict(db.env, LD_LIBRARY_PATH=os.environ["LD_LIBRARY_PATH"])
@@ -117,7 +131,13 @@ def verify_services(db, bin_dir, log, options):
         passed += 1
         log("PASS " + label)
 
-    gate, chat = ports()
+    two_nodes = action == "cluster"
+    names = ("node_a", "node_b") if two_nodes else ("node_a",)
+    local_preview = action == "browser" and "ports" not in options
+    gate, *chat_ports = ports(1 + len(names) + int(local_preview))
+    if local_preview:
+        entry = preview = chat_ports.pop()
+    nodes = dict(zip(names, chat_ports, strict=True))
     state = db.state
     keys = db.keys
     keys["user10"] = secrets.token_hex(24)
@@ -137,71 +157,71 @@ def verify_services(db, bin_dir, log, options):
     mysql = (f"[Mysql]\nSocket={state}/mysql.sock\nUser=lightchat_app\n"
              f"Passwd={keys['app']}\nSchema=lightchat\n")
     status = f"[StatusServer]\nSocket={state}/status.sock\n"
-    node = f"Name=node_a\nHost={HOST}\nPort={chat}\n"
     output = []
     sensitive = [*keys.values(), marker]
     with ExitStack() as stack:
-        def start(name, config, ready):
-            stack.enter_context(backend(bin_dir, db, name, config, ready, output))
+        def start(name, config, ready, instance=None):
+            stack.enter_context(backend(bin_dir, db, name, config, ready, output, instance))
 
-        start("StatusServer", status + redis + "[chatservers]\nName=A\n[A]\n" + node,
-              b"StatusServer ready")
+        start("StatusServer", status + redis + node_list(nodes), b"StatusServer ready")
         gate_config = status + mysql + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
+        routes = nodes.copy()
+        origin = f"http://{HOST}:{gate}"
         if action == "websocket":
             # 独立的回环测试端点，便于精确控制 TCP 分段和关闭时机。
             probe = stack.enter_context(socket.socket())
             probe.bind((HOST, 0))
             probe.listen()
             probe.settimeout(8)
-            origin = f"http://{HOST}:{gate}"
-            gate_config += (f"[WebSocket]\nOrigin={origin}\n[chatservers]\nName=A,Probe\n[A]\n{node}"
-                            f"[Probe]\nName=probe\nHost={HOST}\nPort={probe.getsockname()[1]}\n")
+            routes["probe"] = probe.getsockname()[1]
         if action == "browser":
             if "ports" in options:
                 entry, preview = options["ports"]
-            else:
-                with socket.socket() as sock:
-                    sock.bind((HOST, 0))
-                    entry = preview = sock.getsockname()[1]
             origin = f"http://{HOST}:{entry}"
-            gate_config += f"[WebSocket]\nOrigin={origin}\n[chatservers]\nName=A\n[A]\n{node}"
+        if action in ("websocket", "browser", "cluster"):
+            gate_config += f"[WebSocket]\nOrigin={origin}\n" + node_list(routes)
         start("GateServer", gate_config, b"Gate Server listen")
         if action == "auth":
             email = "seven@example.invalid"
             check("错误 JSON", gateway(gate, b"{") == {"error": 1001})
             check("拒绝错误口令", gateway(gate, {"email": email, "passwd": keys["user8"]}) == {"error": 1009})
             check("无可用节点", gateway(gate, {"email": email, "passwd": keys["user7"]}) == {"error": 1002})
-        start("ChatServer", mysql + redis + "[SelfServer]\n" + node +
-              f"RPCSocket={state}/chat.sock\n[PeerServer]\nServers=\n", b"ChatServer ready")
+        for name in nodes:
+            start("ChatServer", mysql + redis + chat_config(state, nodes, name), b"ChatServer ready", name)
 
-        def connect():
-            return stack.enter_context(socket.create_connection((HOST, chat), timeout=12))
+        def connect(node="node_a"):
+            return stack.enter_context(socket.create_connection((HOST, nodes[node]), timeout=12))
 
-        def ticket(uid, name):
+        def ticket(uid, name, node="node_a"):
             reply = gateway(gate, {"email": name + "@example.invalid", "passwd": keys[f"user{uid}"]})
-            check(f"分配节点 {uid}", reply.get("error") == 0 and reply.get("host") == HOST
-                  and reply.get("port") == str(chat) and reply.get("uid") == uid
+            check(f"账号 {uid} 分配到 {node}", reply.get("error") == 0 and reply.get("host") == HOST
+                  and reply.get("port") == str(nodes[node]) and reply.get("uid") == uid
                   and reply.get("token") and "pwd" not in reply and "passwd" not in reply)
             sensitive.append(reply["token"])
             login = {"uid": uid, "token": reply["token"]}
+            if action in ("websocket", "cluster"):
+                check(f"网关返回已配置节点路径 {uid}", reply.get("ws_path") == f"/ws/{node}")
             if action == "websocket":
-                check(f"网关返回已配置节点路径 {uid}", reply.get("ws_path") == "/ws/node_a")
                 return reply["ws_path"], login
             return login
 
         if action == "browser":
             verify_browser(db, gate, origin, preview, options["work"], check, sensitive,
                            options["check_idle"])
+        elif action == "cluster":
+            verify_cluster(db, connect, ticket, check, marker)
         elif action == "protocol":
             verify_protocol(db, connect, ticket, check, sensitive, log)
         elif action == "websocket":
             verify_websocket(db, gate, origin, probe, ticket, check, sensitive, options["check_idle"])
         else:
             verify_auth(db, connect, ticket, check, gate, marker, sensitive)
-    check("三个服务正常退出且输出无口令、令牌及正文",
+    if two_nodes:
+        check("两个节点退出后都已注销计数", db.redis("HLEN logincount") == ["0"])
+    check("所有服务正常退出且输出无口令、令牌及正文",
           all(value.encode() not in b"".join(output) for value in sensitive))
     suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket",
-             "browser": "浏览器"}[action]
+             "browser": "浏览器", "cluster": "双节点"}[action]
     log(f"{suite}集成检查通过 {passed} 项")
 
 
