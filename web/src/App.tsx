@@ -6,6 +6,7 @@ import type { Account, ChatClient, Conversation, Message, Messaging, Session } f
 import { canMessage, textProblem } from './messages'
 import { ComposerTools, Sidebar } from './Tools'
 import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
+import { FriendRequest } from './FriendRequest'
 import { UserSearch } from './UserSearch'
 import { RemarkMenu } from './RemarkMenu'
 
@@ -240,7 +241,11 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
                   if (query) switchList(true, person.id)
                 }} />}
             </ContactIdentity>
-            {list.status === 'ready' && (related || session.openChat) ? (
+            {session.applyFriend && !canMessage(person) && (
+              <FriendRequest key={person.id} user={person} session={session} readd
+                ready={online && list.status === 'ready'} />
+            )}
+            {list.status === 'ready' && person.relation !== 'inactive' && ((related || session.openChat) ? (
               <div className="actions">
                 <button className="open-chat" onClick={openChat}
                   disabled={!online || opening === 'pending' || !canMessage(person)}>
@@ -249,8 +254,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
                 <button className="voice" disabled title="语音聊天暂未开放">语音聊天</button>
                 <button className="video" disabled title="视频聊天暂未开放">视频聊天</button>
               </div>
-            ) : list.status === 'ready' && <div className="no-thread">尚未建立会话</div>}
-            {online && <RelationNotice peer={person} session={session} />}
+            ) : <div className="no-thread">尚未建立会话</div>)}
+            {online && <RelationNotice peer={person} session={session} profile />}
             {online && opening === 'error' && canMessage(person) &&
               <div className="sync" role="alert">无法打开会话，请重试</div>}
           </div>
@@ -290,11 +295,11 @@ function ContactIdentity({ person, children }: { person: Account, children?: Rea
   )
 }
 
-function RelationNotice({ peer, session }: { peer: Account, session: Session }) {
+function RelationNotice({ peer, session, profile = false }: { peer: Account, session: Session, profile?: boolean }) {
   if (canMessage(peer)) return null
   if (peer.relation === 'checking') return <div className="sync" role="status">正在核对好友关系…</div>
   return (
-    <div className="sync" role="alert">
+    <div className="sync" role={profile && peer.relation === 'inactive' ? 'status' : 'alert'}>
       {peer.relation === 'inactive' ? '好友关系已失效，无法发送消息' : '好友关系查询失败'}
       <button onClick={() => session.refreshFriend?.(peer.id)}>重新检查</button>
     </div>

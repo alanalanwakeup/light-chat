@@ -639,6 +639,120 @@ describe('提交好友申请', () => {
   })
 })
 
+describe('单方删除后重新申请', () => {
+  async function prepare(publicName = '七号') {
+    const { client, enter, user, session } = setup()
+    const current = session()
+    const peer: Account = { id: 1, name: '老同学', publicName, remark: '老同学', relation: 'inactive' }
+    const chat = new TextChat(account.id, vi.fn(), current.closed)
+    chat.initialize([{ ...threads[0], peer }])
+    current.messaging = chat
+    current.contacts = [peer, { id: 2, name: '旧邻居', publicName: '八号', relation: 'inactive' }]
+    const applyFriend = vi.fn<NonNullable<Session['applyFriend']>>()
+    const refreshFriend = vi.fn<NonNullable<Session['refreshFriend']>>().mockResolvedValue(false)
+    current.applyFriend = applyFriend
+    current.refreshFriend = refreshFriend
+    current.updateRemark = vi.fn()
+    current.openChat = vi.fn()
+    client.login.mockResolvedValueOnce(current)
+    await enter()
+    await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
+    function update(relation: Account['relation'], name = peer.name) {
+      act(() => {
+        const changed = { ...peer, name, remark: name, relation }
+        current.contacts = [changed, current.contacts[1]]
+        chat.updatePeer(changed)
+      })
+    }
+    return { user, applyFriend, refreshFriend, update }
+  }
+
+  const action = '重新添加到通讯录'
+  it('失效资料只显示重新添加入口，手动打开按公开名字预填，取消不提交', async () => {
+    const { user, applyFriend } = await prepare()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '老同学' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /发消息|语音聊天|视频聊天|更多操作/ })).not.toBeInTheDocument()
+    await user.click(button(action))
+    expect(screen.getByLabelText('验证消息')).toHaveValue('我是 测试用户')
+    const remark = screen.getByLabelText('备注名')
+    expect(remark).toHaveValue('七号')
+    await user.type(remark, '临时')
+    await user.click(button('取消'))
+    expect(applyFriend).not.toHaveBeenCalled()
+    await user.click(button(action))
+    expect(remark).toHaveValue('七号')
+  })
+
+  it('没有公开名字时不使用旧备注，失败保留输入，成功后等对方通过才恢复聊天', async () => {
+    const { user, applyFriend, update } = await prepare('')
+    await user.click(button(action))
+    const remark = screen.getByLabelText('备注名')
+    expect(remark).toHaveValue('')
+    await user.click(button('确认'))
+    expect(within(screen.getByRole('dialog')).getByText('请填写备注')).toBeVisible()
+    expect(applyFriend).not.toHaveBeenCalled()
+    applyFriend.mockRejectedValueOnce(new Error()).mockResolvedValueOnce('sent')
+    await user.type(remark, '搭档')
+    await user.click(button('确认'))
+    expect(await screen.findByText('申请发送失败，请重试')).toBeVisible()
+    expect(remark).toHaveValue('搭档')
+    await user.click(button('确认'))
+    expect(applyFriend).toHaveBeenLastCalledWith(1, '我是 测试用户', '搭档')
+    expect(await screen.findByText('好友申请已发送')).toBeVisible()
+    expect(screen.getByRole('heading', { name: '老同学' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: '发消息' })).not.toBeInTheDocument()
+    update('active', '搭档')
+    expect(screen.getByRole('heading', { name: '搭档' })).toBeVisible()
+    expect(button('发消息')).toBeEnabled()
+    expect(screen.queryByText('好友申请已发送')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: action })).not.toBeInTheDocument()
+  })
+
+  it('核对中和查询失败都不提供重新添加，切换联系人不沿用上一人的发送结果', async () => {
+    const { user, applyFriend, update } = await prepare()
+    for (const relation of ['checking', 'error'] as const) {
+      update(relation)
+      expect(screen.queryByRole('button', { name: action })).not.toBeInTheDocument()
+    }
+    update('inactive')
+    applyFriend.mockResolvedValueOnce('sent')
+    await user.click(button(action))
+    await user.click(button('确认'))
+    await screen.findByText('好友申请已发送')
+    await user.click(button(/旧邻居/))
+    expect(screen.queryByText('好友申请已发送')).not.toBeInTheDocument()
+    await user.click(button(action))
+    expect(screen.getByLabelText('备注名')).toHaveValue('八号')
+  })
+
+  it('回到页面重新核对期间保留表单，关系恢复后关闭未提交的申请', async () => {
+    const { user, applyFriend, update } = await prepare()
+    await user.click(button(action))
+    await user.type(screen.getByLabelText('验证消息'), '，再联系')
+    update('checking')
+    expect(button('确认')).toBeDisabled()
+    update('inactive')
+    expect(button('确认')).toBeEnabled()
+    expect(screen.getByLabelText('验证消息')).toHaveValue('我是 测试用户，再联系')
+    update('active')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(button('发消息')).toBeEnabled()
+    expect(applyFriend).not.toHaveBeenCalled()
+  })
+
+  it('提交时对方已经通过则重新核对关系，不显示发送成功', async () => {
+    const { user, applyFriend, refreshFriend } = await prepare()
+    applyFriend.mockResolvedValueOnce('friends')
+    await user.click(button(action))
+    refreshFriend.mockClear()
+    await user.click(button('确认'))
+    expect(refreshFriend).toHaveBeenCalledWith(1)
+    expect(screen.queryByText('好友申请已发送')).not.toBeInTheDocument()
+  })
+})
+
 describe('查找用户', () => {
   async function prepare() {
     const { user, enter, session, client } = setup()
