@@ -1,0 +1,40 @@
+import type { Conversation, StoredMessage } from './client'
+
+export type Body = Record<string, unknown>
+export type Entry = { message: StoredMessage, key?: string }
+
+function stored(id: unknown, text: unknown, time: unknown, mine: boolean): StoredMessage | undefined {
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
+      typeof text !== 'string' || typeof time !== 'string' ||
+      !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time)) return
+  return { id, mine, text, time: time.slice(11, 16) }
+}
+
+export function liveEntry(row: Body, mine: boolean): Entry | undefined {
+  if (row.status !== 2) return
+  const message = stored(row.message_id, row.content, row.chat_time, mine)
+  if (message) return { message, key: typeof row.unique_id === 'string' ? row.unique_id : undefined }
+}
+
+// 整页通过校验后才推进历史游标。实时推送和发送确认都不能替代历史分页。
+export function historyPage(body: Body, thread: Conversation, uid: number, cursor: number) {
+  const rows = body.chat_datas === undefined ? [] : body.chat_datas
+  if (body.error !== 0 || body.thread_id !== thread.id || !Array.isArray(rows) ||
+      typeof body.load_more !== 'boolean') throw new Error()
+
+  let last = cursor
+  const entries: Entry[] = []
+  for (const row of rows) {
+    if (!row || row.thread_id !== thread.id ||
+        (row.sender !== uid && row.sender !== thread.peer.id)) throw new Error()
+    const message = stored(row.msg_id, row.msg_content, row.chat_time, row.sender === uid)
+    if (!message || message.id <= cursor) throw new Error()
+    // 历史的 unique_id 固定为 0，只有发送方可能带有 client_id。
+    const key = typeof row.client_id === 'string' ? row.client_id : undefined
+    entries.push({ message, key })
+    last = Math.max(last, message.id)
+  }
+  if (body.last_message_id !== last || (body.load_more && last === cursor) ||
+      (!body.load_more && last < (thread.latestId ?? 0))) throw new Error()
+  return { entries, last, more: body.load_more }
+}

@@ -9,24 +9,49 @@ export interface Account {
   handle?: string
 }
 
-export interface Message {
+// 确认前以客户端 unique_id 标识，确认后统一使用服务端 message_id。
+export interface StoredMessage {
   id: number
   mine: boolean
   text: string
   time: string
 }
 
+export type Message = StoredMessage | {
+  id: string
+  mine: true
+  text: string
+  time: string
+  state: 'sending' | 'timeout' | 'failed'
+}
+
 export interface Conversation {
   id: number
   peer: Account
   hasHistory?: boolean
+  latestId?: number
+  unread?: number
+  sync?: 'loading' | 'ready' | 'error' | 'readError'
   messages: readonly Message[]
+}
+
+export interface Messaging {
+  subscribe(listener: (items: readonly Conversation[]) => void): () => void
+  send(threadId: number, text: string): boolean
+  retry(threadId: number, uniqueId: string): void
+  view(threadId?: number): void
+  markRead(threadId: number, through: number): void
 }
 
 export interface Session {
   account: Account
   contacts: readonly Account[]
   demo?: boolean
+  messaging?: Messaging
+  connection?: {
+    online(): boolean
+    subscribe(listener: () => void): () => void
+  }
   closed: AbortSignal
   conversations(): Promise<readonly Conversation[]>
   close(): void
