@@ -715,6 +715,191 @@ async function verifyReadd(left, right, requests, approvals, accepted) {
   step(55)
 }
 
+async function verifyOwnProfile(left, right, profiles) {
+  const page = left.getByRole('region', { name: '个人信息' })
+  const name = left.getByRole('textbox', { name: '名字' })
+  const sex = left.getByRole('combobox', { name: '性别' })
+  const dialog = left.getByRole('dialog')
+  const updated = '晨光 🌙'
+  const open = async () => {
+    await click(left, '账号设置')
+    await click(left, '个人信息')
+    await visible(page)
+    assert(await page.evaluate(el => el.scrollWidth <= el.clientWidth))
+  }
+  const values = async () => page.locator('.info-row bdi').allTextContents()
+  await left.getByLabel('消息草稿').fill('仍在这里')
+  await open()
+  assert.deepEqual(await values(), ['七号', 'demoseven', '男'])
+  assert.deepEqual(await page.locator('.info-row').evaluateAll(rows => rows.map(row => row.offsetHeight)),
+    [82, 56, 56, 56])
+  assert(await page.locator('.avatar').evaluate(el => el.offsetWidth === 58 && el.offsetHeight === 58))
+  await shot(left, 'profile')
+  await click(page, /名字/)
+  assert.equal(await name.inputValue(), '七号')
+  assert(await name.evaluate(el => el === document.activeElement))
+  await name.fill('取消的名字')
+  await name.press('Escape')
+  await dialog.waitFor({ state: 'hidden' })
+  await click(page, /性别/)
+  assert.equal(await sex.inputValue(), '1')
+  await sex.selectOption('0')
+  await click(dialog, '取消')
+  assert.deepEqual(await values(), ['七号', 'demoseven', '男'])
+  assert.deepEqual(profiles, [])
+  step(61)
+
+  await click(page, /名字/)
+  assert.equal(await name.inputValue(), '七号')
+  for (const [value, reason] of [['　', '名字不能为空'], ['a'.repeat(33), '32 个字符'],
+    ['好'.repeat(21) + 'ab', '64 个 UTF-8 字节']]) {
+    await name.fill(value)
+    await click(dialog, '确定')
+    await visible(dialog.getByText(reason))
+  }
+  await name.fill('模拟资料失败')
+  await click(dialog, '确定')
+  await visible(dialog.getByText('资料保存失败，请重试'))
+  assert.equal(await name.inputValue(), '模拟资料失败')
+  assert.deepEqual(await values(), ['七号', 'demoseven', '男'])
+  assert.deepEqual(profiles, [{ error: 1014 }])
+  step(62)
+
+  await name.fill('　' + updated + '  ')
+  await name.press('Enter')
+  await dialog.waitFor({ state: 'hidden' })
+  assert.deepEqual(await values(), [updated, 'demoseven', '男'])
+  await click(left, '账号设置')
+  await visible(left.locator('.popup-content').getByText(updated, { exact: true }))
+  await left.keyboard.press('Escape')
+  step(63)
+
+  await left.setViewportSize({ width: 390, height: 844 })
+  for (const value of ['0', '2']) {
+    await click(page, /性别/)
+    await sex.selectOption(value)
+    assert(await dialog.evaluate(el => el.matches(':modal') && el.scrollWidth <= el.clientWidth))
+    await click(dialog, '确定')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.deepEqual(await values(), [updated, 'demoseven', value === '0' ? '未知' : '女'])
+  }
+  assert.deepEqual(profiles.slice(1), [1, 0, 2].map(sex => ({
+    error: 0, uid: 7, name: updated, sex, lightchat_id: 'demoseven', icon: '', desc: '',
+    lightchat_id_updated_at: '', lightchat_id_next_update_date: '',
+  })))
+  await shot(left, 'mobile-profile')
+  await click(left, '返回列表')
+  await click(left, /同事/)
+  assert.equal(await left.getByLabel('消息草稿').inputValue(), '仍在这里')
+  await visible(left.locator('.mine .sender').getByText(updated, { exact: true }).first())
+  step(64)
+
+  await click(right, '返回会话列表')
+  await click(right, '联系人')
+  await click(right, /搭档.*@demoseven/)
+  await verifyProfile(right, '搭档', updated, 'demoseven', '女')
+  verifyRoutes()
+  step(65)
+
+  await left.setViewportSize({ width: 1280, height: 800 })
+  await left.reload()
+  for (let i = 0; i < 80 && sockets.size > 1; i++) await delay(50)
+  await login(left, 'seven', input.seven)
+  await visible(button(left, /同事/))
+  await open()
+  assert.deepEqual(await values(), [updated, 'demoseven', '女'])
+  assert.equal(profiles.length, 4)
+  verifyRoutes()
+  step(66)
+  await verifyHandle(left, right, profiles, open)
+}
+
+async function verifyHandle(left, right, profiles, open) {
+  const page = left.getByRole('region', { name: '个人信息' })
+  const dialog = left.getByRole('dialog', { name: 'LightChat ID' })
+  const handle = dialog.getByRole('textbox', { name: 'LightChat ID' })
+  const edit = () => click(page, /^LightChat ID/)
+  const close = () => dialog.waitFor({ state: 'hidden' })
+  const verifyLocked = async date => {
+    await edit()
+    await visible(dialog.getByText('下次可修改日期：' + date))
+    assert.equal(await handle.inputValue(), 'newid007')
+    assert(await handle.evaluate(el => el.readOnly))
+    assert(await button(dialog, '确定').isDisabled())
+    assert(await dialog.evaluate(el => el.matches(':modal') && el.scrollWidth <= el.clientWidth))
+  }
+
+  await edit()
+  assert.equal(await handle.inputValue(), 'demoseven')
+  await handle.fill('newid007')
+  await click(dialog, '取消')
+  await edit()
+  assert.equal(await handle.inputValue(), 'demoseven')
+  for (const value of ['1234567', '1234567890123', 'abc_1234']) {
+    await handle.fill(value)
+    await click(dialog, '确定')
+    await visible(dialog.getByText('长度为 8-12'))
+  }
+  assert.equal(profiles.length, 4)
+  await handle.fill('DemoSeven')
+  await handle.press('Enter')
+  await close()
+  assert.deepEqual(profiles[4], profiles[3])
+  step(67)
+
+  await edit()
+  await handle.fill('demoeight')
+  await click(dialog, '确定')
+  await visible(dialog.getByText('LightChat ID 已被占用'))
+  assert.equal(await handle.inputValue(), 'demoeight')
+  assert.deepEqual(profiles[5], { error: 1016 })
+  await shot(left, 'change-id')
+  await handle.fill(' NewID007　')
+  await handle.press('Enter')
+  await close()
+  const { lightchat_id_updated_at: today, lightchat_id_next_update_date: next } = profiles[6]
+  assert.equal(Date.parse(next) - Date.parse(today), 365 * 86400000)
+  assert.deepEqual(profiles[6], { ...profiles[3], lightchat_id: 'newid007',
+    lightchat_id_updated_at: today, lightchat_id_next_update_date: next })
+  assert.deepEqual(await page.locator('.info-row bdi').allTextContents(), ['晨光 🌙', 'newid007', '女'])
+  await left.setViewportSize({ width: 390, height: 844 })
+  await verifyLocked(next)
+  await shot(left, 'mobile-change-id')
+  await click(dialog, '取消')
+  step(68)
+
+  await click(right, '返回联系人列表')
+  await click(right, /搭档.*@demoseven/)
+  await verifyProfile(right, '搭档', '晨光 🌙', 'newid007', '女')
+  await click(right, '返回联系人列表')
+  await visible(button(right, /搭档.*@newid007/))
+  const search = right.getByLabel('搜索联系人')
+  await search.fill('demoseven')
+  await search.press('Enter')
+  await visible(right.getByText('无法找到该用户'))
+  await search.fill('newid007')
+  await search.press('Enter')
+  await visible(right.getByRole('region', { name: '与搭档的对话' }))
+  const history = ['旧消息甲', '旧消息乙', '再联系', 'We are friends now!', '保留草稿', '收到回复']
+  assert.deepEqual(await right.getByRole('log').locator('p').allTextContents(), history)
+  verifyRoutes()
+  step(69)
+
+  await left.setViewportSize({ width: 1280, height: 800 })
+  await left.reload()
+  for (let i = 0; i < 80 && sockets.size > 1; i++) await delay(50)
+  await login(left, 'seven', input.seven)
+  await click(left, /同事/)
+  await visible(left.getByRole('log').getByText(history[0], { exact: true }))
+  assert.deepEqual(await left.getByRole('log').locator('p').allTextContents(), history)
+  await open()
+  await verifyLocked(next)
+  await click(dialog, '取消')
+  assert.equal(profiles.length, 7)
+  verifyRoutes()
+  step(70)
+}
+
 async function check(browser) {
   const options = { viewport: { width: 1280, height: 800 }, locale: 'zh-CN' }
   const [left, right] = await Promise.all([browser.newPage(options), browser.newPage(options)])
@@ -724,6 +909,7 @@ async function check(browser) {
   const applicationPages = []
   const approvals = []
   const deletions = []
+  const profiles = []
   const accepted = []
   const histories = new Map()
   const requests = []
@@ -738,6 +924,7 @@ async function check(browser) {
       if (id === 1011) requests.push(body)
       if (id === 1014) approvals.push(body)
       if (id === 1044) deletions.push(body)
+      if (id === 1038) profiles.push(body)
       if (id === 1030 && approvals.at(-1)?.thread_id === body.thread_id && body.chat_datas) {
         histories.set(body.thread_id, body.chat_datas)
       }
@@ -1047,8 +1234,9 @@ async function check(browser) {
   assert.equal(await left.locator('.apply-count, .application').count(), 0)
   step(50)
   await verifyReadd(left, right, requests, approvals, accepted)
+  await verifyOwnProfile(left, right, profiles)
   assert.equal(errors, 0)
-  step(61)
+  step(71)
 }
 
 let browser

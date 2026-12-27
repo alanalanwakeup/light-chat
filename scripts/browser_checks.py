@@ -65,6 +65,16 @@ BROWSER_STEPS = [
     "窄屏删除成功，1044 匹配本方和目标，联系人、私聊及角标消失",
     "保留方重新打开原私聊仍能查看历史，但不能发信或修改备注",
     "删除方重新登录后通讯录和会话列表仍不含已删除联系人",
+    "个人信息按原版显示，取消编辑不提交且资料不变",
+    "空白、超长名字和资料写入失败均可在原窗口修正",
+    "修改名字只提交名字，资料页和齿轮菜单同步更新",
+    "窄屏可将性别改为未知再改为女，原会话草稿和新署名正确",
+    "好友刷新公开资料看到新名字和性别，原备注仍在",
+    "改名账号重新登录后名字和性别保留，ID 与两个账号的备注不变",
+    "LightChat ID 取消、格式校验和同值保存均不改变修改日期",
+    "ID 占用可重试，格式化保存后窄屏只读并提示下次日期",
+    "好友刷新保留备注，旧 ID 未命中，新 ID 进入原私聊并保留历史",
+    "本人重新登录后保留新 ID、下次日期、好友备注和历史",
     "浏览器无页面异常",
 ]
 
@@ -108,6 +118,12 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
         UPDATE user SET sex=1 WHERE uid=7;
         UPDATE user SET sex=2 WHERE uid=8;
         DELIMITER $$
+        CREATE TRIGGER reject_profile BEFORE UPDATE ON user FOR EACH ROW
+        BEGIN
+            IF NEW.name='模拟资料失败' THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
+            END IF;
+        END$$
         CREATE TRIGGER reject_sample BEFORE INSERT ON friend_apply FOR EACH ROW
         BEGIN
             IF NEW.descs='模拟写入失败' THEN
@@ -145,6 +161,12 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
         SELECT sender_id, recv_id, HEX(content) FROM chat_message
         WHERE thread_id=9 ORDER BY message_id
     """, "lightchat", "lightchat_app")
+    check("七号资料与 ID 日期已更新，十一号不变，旧缓存已删除", db.sql("""
+        SELECT uid,name,sex,lightchat_id,lightchat_id_updated_at <=> IF(uid=7,CURDATE(),NULL) FROM user
+        WHERE uid IN (7,11) ORDER BY uid;
+    """, "lightchat", "lightchat_app") == ["7\t晨光 🌙\t2\tnewid007\t1", "11\t十一号\t0\t00000008\t1"]
+          and db.redis("EXISTS lightchatidinfo_demoseven") == ["0"]
+          and db.redis("EXISTS lightchatidinfo_newid007 ubaseinfo_7") == ["2"])
     check("双方消息与数据库逐条匹配，重试只落库一次",
           rows == [("8\t7\t" if i in (1, len(messages) - 1) else "7\t8\t") + text.encode().hex().upper()
                    for i, text in enumerate(messages)])
