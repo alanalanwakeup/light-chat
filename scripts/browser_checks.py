@@ -9,11 +9,14 @@ BROWSER_STEPS = [
     "真实登录及双向好友备注",
     "输入保留本地过滤，改词后迟到的好友应答不覆盖未命中结果",
     "查询本人提示，数字 ID 优先于编号，陌生人只展示公开资料",
+    "申请预填验证消息和备注，取消后重新打开，超长与写库失败均保留表单",
+    "修改验证消息后按回车重试，确认成功才关闭表单",
     "按带前导零的编号找到已有好友并跳转到备注对应的私聊",
     "资料页区分双方备注与公开名字，显示性别和 LightChat ID",
     "无会话好友的空备注回退与未知性别",
     "拒绝空白和超长备注，修改后联系人与资料同步且对方不变",
     "从资料进入私聊时标题和列表使用新备注",
+    "窄屏 Esc 取消，清空两项后确认使用默认消息和备注",
     "窄屏从联系人查找陌生人和好友，跳转后清空搜索",
     "窄屏按 Esc 取消备注编辑、返回列表及布局",
     "暂扣首个 ACK 时对方已收到文本",
@@ -36,6 +39,13 @@ BROWSER_STEPS = [
     "十号查找单向好友不跳转，查找七号发起首次私聊，资料页复用同一会话",
     "七号在线收到首条消息，保留原会话及草稿，新会话未读为一",
     "首次私聊的双方能互相回复，历史和推送合并后无重复",
+    "十号登录收到八号验证消息，单向关系仍待处理且不包含对方备注",
+    "在线收到通知，私聊和草稿不变，长名字不挤掉提示文字",
+    "窄屏资料页重复申请更新原提示，关闭后仍可返回原私聊继续编辑",
+    "两次 1011 仅含公开字段和对应验证消息",
+    "展开两组时合并十一人，七号已添加，八号单向待处理，角标为十",
+    "重复在线申请更新窄屏详情，关闭提示不清除角标",
+    "刷新登录后续页仍为最新消息，退出和换号清空申请",
     "浏览器无页面异常",
 ]
 
@@ -56,12 +66,27 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     messages.extend([marker + "离线文本", marker + "重连回复"])
     first_messages = [marker + "首次来信", marker + "首次回复"]
     # 只改本轮临时库，十号和七号互为好友，十号单方保留八号。
-    db.sql("""
+    # 十号先有十位申请人，八号的申请落在第二页。七号的双向关系覆盖旧待处理状态。
+    fixtures = ",".join(f"({uid},'样本{uid}','sample{uid}','sample{uid}@example.invalid','','','')"
+                        for uid in range(20, 29))
+    db.sql(f"""
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`)
         VALUES (11,'十一号','00000008','eleven@example.invalid','','','');
+        INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES {fixtures};
+        INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark) VALUES (7,10,'你好','旧备注');
+        INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark)
+        SELECT uid,10,'请求添加你为好友','旧备注' FROM user WHERE uid BETWEEN 20 AND 28 ORDER BY uid;
         INSERT INTO friend (self_id,friend_id) VALUES (10,8);
         UPDATE user SET sex=1 WHERE uid=7;
         UPDATE user SET sex=2 WHERE uid=8;
+        DELIMITER $$
+        CREATE TRIGGER reject_sample BEFORE INSERT ON friend_apply FOR EACH ROW
+        BEGIN
+            IF NEW.descs='模拟写入失败' THEN
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';
+            END IF;
+        END$$
+        DELIMITER ;
     """, "lightchat")
     payload = {
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
@@ -99,6 +124,12 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
         SELECT self_id,friend_id,remark FROM friend
         WHERE (self_id,friend_id) IN ((7,8),(8,7)) ORDER BY self_id
     """, "lightchat", "lightchat_app") == ["7\t8\t同桌 🌙", "8\t7\t乙"])
+    check("重发只更新原申请，只新增两条记录且不自动加好友", db.sql("""
+        SELECT COUNT(*) FROM friend_apply;
+        SELECT from_uid,to_uid,descs,request_remark,status FROM friend_apply
+        WHERE (from_uid,to_uid) IN ((7,11),(8,10)) ORDER BY from_uid;
+        SELECT COUNT(*) FROM friend WHERE (self_id,friend_id) IN ((7,11),(11,7),(8,10));
+    """, "lightchat", "lightchat_app") == ["12", "7\t11\t你好 🌙\t同桌\t0", "8\t10\t第二次申请\t私人备注\t0", "0"])
     check("新增且仅新增七号和十号的一条私聊", db.sql("""
         SELECT user1_id, user2_id FROM private_chat ORDER BY thread_id
     """, "lightchat", "lightchat_app") == ["7\t8", "7\t10"])
