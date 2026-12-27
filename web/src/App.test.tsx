@@ -350,6 +350,101 @@ describe('联系人资料', () => {
   })
 })
 
+describe('修改好友备注', () => {
+  async function openEditor(remark = '同桌') {
+    const { client, session, user, enter } = setup()
+    const current = session()
+    const updateRemark = vi.fn<NonNullable<Session['updateRemark']>>()
+    const peer = { ...current.contacts[2], publicName: '朋友乙', remark, name: remark || '朋友乙' }
+    const messaging = new TextChat(account.id, vi.fn(), current.closed)
+    messaging.initialize([])
+    const online: Session = { ...current, contacts: [peer], messaging, updateRemark }
+    client.login.mockResolvedValueOnce(online)
+    await enter()
+    await user.click(button('联系人'))
+    await user.click(button('更多操作'))
+    await user.click(button('修改备注'))
+    const dialog = screen.getByRole('dialog', { name: '修改备注' })
+    const input = within(dialog).getByRole('textbox', { name: '备注' })
+    function changeRelation(relation: Account['relation']) {
+      act(() => {
+        online.contacts = [{ ...peer, relation }]
+        messaging.updatePeer(online.contacts[0])
+      })
+    }
+    return { user, updateRemark, dialog, input, changeRelation }
+  }
+
+  it('预填本方备注，取消不发送，再次编辑丢弃旧输入', async () => {
+    const { user, updateRemark, input } = await openEditor()
+    expect(input).toHaveValue('同桌')
+    await user.type(input, '临时')
+    await user.click(button('取消'))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(button('更多操作'))
+    await user.click(button('修改备注'))
+    expect(input).toHaveValue('同桌')
+    expect(updateRemark).not.toHaveBeenCalled()
+  })
+
+  it('没有备注时不预填公开名字，空白及超长输入不能提交', async () => {
+    const { user, updateRemark, input } = await openEditor('')
+    expect(input).toHaveValue('')
+    fireEvent.change(input, { target: { value: '　 ' } })
+    await user.click(button('确定'))
+    expect(screen.getByRole('alert')).toHaveTextContent('备注不能为空')
+    fireEvent.change(input, { target: { value: '好'.repeat(85) + 'a' } })
+    await user.click(button('确定'))
+    expect(screen.getByRole('alert')).toHaveTextContent('255 字节')
+    expect(updateRemark).not.toHaveBeenCalled()
+  })
+
+  it('保存中防止重复操作，失败保留输入，按回车重试成功后关闭', async () => {
+    const { user, updateRemark, input } = await openEditor()
+    const pending = deferred<void>()
+    updateRemark.mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error()).mockResolvedValueOnce()
+    fireEvent.change(input, { target: { value: '  新备注　' } })
+    await user.dblClick(button('确定'))
+    expect(updateRemark).toHaveBeenCalledTimes(1)
+    expect(updateRemark).toHaveBeenCalledWith(5, '新备注')
+    expect(input).toBeDisabled()
+    expect(button('取消')).toBeDisabled()
+    await act(async () => pending.resolve())
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await user.click(button('更多操作'))
+    await user.click(button('修改备注'))
+    fireEvent.change(input, { target: { value: '重试备注' } })
+    await user.click(button('确定'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('修改备注失败')
+    expect(input).toHaveValue('重试备注')
+    await user.click(input)
+    await user.keyboard('{Enter}')
+    expect(updateRemark).toHaveBeenLastCalledWith(5, '重试备注')
+    expect(updateRemark).toHaveBeenCalledTimes(3)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('编辑期间关系查询失败或失效时提示原因，不能提交', async () => {
+    const { user, dialog, changeRelation, updateRemark } = await openEditor()
+    changeRelation('error')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('好友关系查询失败')
+    expect(button('确定')).toBeDisabled()
+    changeRelation('inactive')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('好友关系已失效')
+    expect(button('确定')).toBeDisabled()
+    await user.click(button('取消'))
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+    expect(updateRemark).not.toHaveBeenCalled()
+  })
+
+  it('离线演示不提供修改入口', async () => {
+    const { user } = setup()
+    await user.click(button('体验离线演示'))
+    await user.click(button('联系人'))
+    expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
+  })
+})
+
 describe('联系人发起私聊', () => {
   function prepare() {
     const ui = setup()

@@ -407,6 +407,101 @@ describe('联系人资料', () => {
     })
 })
 
+describe('修改好友备注', () => {
+  const reply = { error: 0, uid: 7, friend_id: 8, remark: '同桌 🌙' }
+
+  it('按原协议提交，成功后同步联系人和私聊，保留公开资料和消息', async () => {
+    const { session } = await ready()
+    socket.reply(1019, push)
+    const save = session.updateRemark!(8, '　同桌 🌙 ')
+    expect(socket.last()).toEqual({ id: 1041, body: { uid: 7, friend_id: 8, remark: reply.remark } })
+    expect(session.contacts[0].name).toBe('甲')
+    socket.reply(1042, reply)
+    await save
+    expect(session.contacts[0]).toMatchObject({
+      name: reply.remark, remark: reply.remark, publicName: '八号', sex: 2, handle: 'demoeight',
+    })
+    expect((await session.conversations())[0]).toMatchObject({
+      peer: session.contacts[0], messages: [{ id: 41 }], unread: 1,
+    })
+    session.close()
+  })
+
+  it('无会话时也能保存 255 字节备注，随后的资料刷新保留新备注', async () => {
+    const { session } = await ready()
+    const remark = '好'.repeat(85)
+    const save = session.updateRemark!(10, remark)
+    const refresh = session.refreshFriend!(10)
+    expect(socket.last()).toEqual({ id: 1041, body: { uid: 7, friend_id: 10, remark } })
+    socket.reply(1042, { ...reply, friend_id: 10, remark })
+    await save
+    await flush()
+    expect(socket.last().id).toBe(1045)
+    socket.reply(1046, { error: 0, uid: 7, friend_id: 10, relation_active: true, name: '新名字' })
+    expect(await refresh).toBe(true)
+    expect(session.contacts[1]).toMatchObject({ name: remark, remark, publicName: '新名字', relation: 'active' })
+    expect(await session.conversations()).toHaveLength(1)
+    session.close()
+  })
+
+  it('拒绝空白、超长、损坏字符、无效联系人及重复在途写入', async () => {
+    const { session } = await ready()
+    for (const value of [' ', '　\t', '好'.repeat(85) + 'a', '好\0', '\uD800', 'a\nb']) {
+      await expect(session.updateRemark!(8, value)).rejects.toThrow()
+    }
+    await expect(session.updateRemark!(7, '自己')).rejects.toThrow()
+    await expect(session.updateRemark!(42, '其他')).rejects.toThrow()
+    const save = session.updateRemark!(8, reply.remark)
+    await expect(session.updateRemark!(8, '再次点击')).rejects.toThrow()
+    socket.reply(1042, reply)
+    await save
+    expect(socket.send).toHaveBeenCalledTimes(3)
+    session.close()
+  })
+
+  it.each([{ error: 1014 }, { friend_id: 10 }, { uid: 8 }, { remark: '不一致' }, { remark: undefined },
+    { error: 1017, friend_id: 10 }])('失败或应答不匹配时保留原备注并允许重试（用例 %#）', async override => {
+    const { session } = await ready()
+    const save = session.updateRemark!(8, reply.remark)
+    socket.reply(1042, { ...reply, ...override })
+    await expect(save).rejects.toThrow()
+    expect(session.contacts.map(p => p.name)).toEqual(['甲', '十号'])
+    expect((await session.conversations())[0].peer.name).toBe('甲')
+    const retry = session.updateRemark!(8, reply.remark)
+    socket.reply(1042, reply)
+    await retry
+    expect(session.contacts[0].name).toBe(reply.remark)
+    session.close()
+  })
+
+  it('保存时关系失效，保留原值并禁止继续修改和发送', async () => {
+    const { session, chat } = await ready()
+    const save = session.updateRemark!(8, reply.remark)
+    socket.reply(1042, { error: 1017, uid: 7, friend_id: 8 })
+    await expect(save).rejects.toThrow()
+    expect(session.contacts[0]).toMatchObject({ relation: 'inactive', name: '甲' })
+    await expect(session.updateRemark!(8, '其他')).rejects.toThrow()
+    expect(chat.send(9, '好')).toBe(false)
+    session.close()
+  })
+
+  it('连接中断后拒绝旧响应，重连以新登录的备注为准', async () => {
+    const { session } = await ready()
+    const old = socket
+    const save = session.updateRemark!(8, reply.remark)
+    old.onclose?.()
+    await expect(save).rejects.toThrow()
+    await expect(session.updateRemark!(8, '其他')).rejects.toThrow()
+    await reconnect()
+    socket.reply(1026, page)
+    await flush()
+    old.reply(1042, reply)
+    expect(session.contacts[0].name).toBe('甲')
+    expect(socket.last().id).toBe(1025)
+    session.close()
+  })
+})
+
 describe('从联系人发起首次私聊', () => {
   const relation = { error: 0, uid: 7, friend_id: 10, relation_active: true,
     name: '十号', lightchat_id: 'demoten' }
