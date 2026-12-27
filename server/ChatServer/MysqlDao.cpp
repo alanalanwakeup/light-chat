@@ -1,5 +1,6 @@
 #include "MysqlDao.h"
 #include "Access.h"
+#include <limits>
 #include "ConfigMgr.h"
 #include <algorithm>
 
@@ -91,6 +92,109 @@ ErrorCodes MysqlDao::SearchUser(int self_id, const std::string& key, SearchResul
 	}
 }
 
+namespace {
+// 线程和消息在旧协议中是正整数。不能把超出范围的自增编号截断后返回。
+int LastInsertId(sql::Connection& db) {
+	std::unique_ptr<sql::Statement> statement(db.createStatement());
+	std::unique_ptr<sql::ResultSet> row(statement->executeQuery("SELECT LAST_INSERT_ID()"));
+	if (!row->next()) return 0;
+	const auto id = row->getUInt64(1);
+	return id <= std::numeric_limits<int>::max() ? static_cast<int>(id) : 0;
+}
+
+// 1027 和通过申请共用建聊逻辑。调用方先核对或写入关系，并负责事务边界。
+int EnsurePrivateChat(sql::Connection& db, int first, int second) {
+	const int low = std::min(first, second);
+	const int high = std::max(first, second);
+	std::unique_ptr<sql::PreparedStatement> find(db.prepareStatement(
+		"SELECT thread_id FROM private_chat WHERE (user1_id=? AND user2_id=?) "
+		"OR (user1_id=? AND user2_id=?) FOR UPDATE"));
+	find->setInt(1, low);
+	find->setInt(2, high);
+	find->setInt(3, high);
+	find->setInt(4, low);
+	std::unique_ptr<sql::ResultSet> row(find->executeQuery());
+	if (row->next()) {
+		const auto id = row->getInt64("thread_id");
+		return id > 0 && id <= std::numeric_limits<int>::max() ? static_cast<int>(id) : 0;
+	}
+
+	std::unique_ptr<sql::Statement> create(db.createStatement());
+	if (create->executeUpdate("INSERT INTO chat_thread (created_at) VALUES (NOW())") != 1) return 0;
+	const int id = LastInsertId(db);
+	if (!id) return 0;
+	std::unique_ptr<sql::PreparedStatement> insert(db.prepareStatement(
+		"INSERT INTO private_chat (thread_id,user1_id,user2_id) VALUES (?,?,?)"));
+	insert->setInt(1, id);
+	insert->setInt(2, low);
+	insert->setInt(3, high);
+	return insert->executeUpdate() == 1 ? id : 0;
+}
+
+bool InsertMessages(sql::Connection& db, std::vector<ChatMessage>& messages) {
+	// 初始消息没有客户端重试标识，使用 NULL 以免和上次通过时的确认消息冲突。
+	std::unique_ptr<sql::PreparedStatement> insert(db.prepareStatement(
+		"INSERT INTO chat_message "
+		"(thread_id, sender_id, recv_id, unique_id, content, created_at, updated_at, status) "
+		"VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?) "
+		"ON DUPLICATE KEY UPDATE message_id = LAST_INSERT_ID(message_id), updated_at = updated_at"));
+	for (auto& msg : messages) {
+		insert->setInt(1, msg.thread_id);
+		insert->setInt(2, msg.sender_id);
+		insert->setInt(3, msg.recv_id);
+		insert->setString(4, msg.unique_id);
+		insert->setString(5, msg.content);
+		insert->setString(6, msg.chat_time);
+		insert->setString(7, msg.chat_time);
+		insert->setInt(8, msg.status);
+		insert->executeUpdate();
+		msg.message_id = LastInsertId(db);
+		if (!msg.message_id) return false;
+	}
+	return true;
+}
+
+struct PendingApplication {
+	std::int64_t id = 0;
+	std::string remark;
+	std::string description;
+};
+
+// 提交和审批共用锁顺序。from 始终是申请人，to 始终是接收人。
+ErrorCodes LockApplication(sql::Connection& db, int from, int to, PendingApplication& pending) {
+	// 旧数据允许多条同方向记录。即使还没有申请，也能按固定顺序锁住双方。
+	std::unique_ptr<sql::PreparedStatement> users(db.prepareStatement(
+		"SELECT uid FROM user WHERE uid IN (?, ?) ORDER BY uid FOR UPDATE"));
+	users->setInt(1, std::min(from, to));
+	users->setInt(2, std::max(from, to));
+	std::unique_ptr<sql::ResultSet> pair(users->executeQuery());
+	if (!pair->next() || !pair->next()) return UidInvalid;
+
+	std::unique_ptr<sql::PreparedStatement> friends(db.prepareStatement(
+		"SELECT 1 FROM friend a JOIN friend b "
+		"ON a.self_id=b.friend_id AND a.friend_id=b.self_id "
+		"WHERE a.self_id=? AND a.friend_id=? AND a.status=1 AND b.status=1 FOR UPDATE"));
+	friends->setInt(1, from);
+	friends->setInt(2, to);
+	std::unique_ptr<sql::ResultSet> active(friends->executeQuery());
+	if (active->next()) return FriendRelationInvalid;
+
+	std::unique_ptr<sql::PreparedStatement> latest(db.prepareStatement(
+		"SELECT id, status, request_remark, descs FROM friend_apply WHERE to_uid=? AND from_uid=? "
+		"ORDER BY id DESC LIMIT 1 FOR UPDATE"));
+	latest->setInt(1, to);
+	latest->setInt(2, from);
+	std::unique_ptr<sql::ResultSet> row(latest->executeQuery());
+	// 先取最新记录再判断状态，避免把旧的未处理记录当作新申请。
+	if (row->next() && row->getInt("status") == 0) {
+		pending.id = row->getInt64("id");
+		pending.remark = row->getString("request_remark");
+		pending.description = row->getString("descs");
+	}
+	return Success;
+}
+}
+
 ErrorCodes MysqlDao::ApplyFriend(int from, int to, const std::string& message, const std::string& remark) {
 	auto con = pool_->getConnection();
 	if (!con) return ProfileUpdateFailed;
@@ -98,37 +202,16 @@ ErrorCodes MysqlDao::ApplyFriend(int from, int to, const std::string& message, c
 	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
 	try {
 		con->setAutoCommit(false);
-		// 旧数据允许多条同方向记录。即使还没有申请，也能按固定顺序锁住双方。
-		std::unique_ptr<sql::PreparedStatement> users(con->prepareStatement(
-			"SELECT uid FROM user WHERE uid IN (?, ?) ORDER BY uid FOR UPDATE"));
-		users->setInt(1, std::min(from, to));
-		users->setInt(2, std::max(from, to));
-		std::unique_ptr<sql::ResultSet> pair(users->executeQuery());
-		if (!pair->next() || !pair->next()) return UidInvalid;
-
-		std::unique_ptr<sql::PreparedStatement> friends(con->prepareStatement(
-			"SELECT 1 FROM friend a JOIN friend b "
-			"ON a.self_id=b.friend_id AND a.friend_id=b.self_id "
-			"WHERE a.self_id=? AND a.friend_id=? AND a.status=1 AND b.status=1 FOR UPDATE"));
-		friends->setInt(1, from);
-		friends->setInt(2, to);
-		std::unique_ptr<sql::ResultSet> active(friends->executeQuery());
-		if (active->next()) return FriendRelationInvalid;
-
-		std::unique_ptr<sql::PreparedStatement> latest(con->prepareStatement(
-			"SELECT id, status FROM friend_apply WHERE to_uid=? AND from_uid=? "
-			"ORDER BY id DESC LIMIT 1 FOR UPDATE"));
-		latest->setInt(1, to);
-		latest->setInt(2, from);
-		std::unique_ptr<sql::ResultSet> row(latest->executeQuery());
-		const bool pending = row->next() && row->getInt("status") == 0;
-		std::unique_ptr<sql::PreparedStatement> write(con->prepareStatement(pending
+		PendingApplication pending;
+		const auto error = LockApplication(*con, from, to, pending);
+		if (error != Success) return error;
+		std::unique_ptr<sql::PreparedStatement> write(con->prepareStatement(pending.id
 			? "UPDATE friend_apply SET descs=?, request_remark=? WHERE id=?"
 			: "INSERT INTO friend_apply (descs, request_remark, from_uid, to_uid) VALUES (?,?,?,?)"));
 		write->setString(1, message);
 		write->setString(2, remark);
-		if (pending) {
-			write->setInt64(3, row->getInt64("id"));
+		if (pending.id) {
+			write->setInt64(3, pending.id);
 		} else {
 			write->setInt(3, from);
 			write->setInt(4, to);
@@ -345,80 +428,21 @@ bool MysqlDao::GetUserThreads(
 	return true;
 }
 
-bool MysqlDao::CreatePrivateChat(int user1_id, int user2_id, int& thread_id)
-{
+bool MysqlDao::CreatePrivateChat(int user1_id, int user2_id, int& thread_id) {
+	if (!IsFriendActiveBothWays(user1_id, user2_id)) return false;
 	auto con = pool_->getConnection();
-	if (!con) {
-		return false;
-	}
-	Defer defer([this, &con]() {
-		pool_->returnConnection(std::move(con));
-		});
-
+	if (!con) return false;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
 	try {
-		if (!IsFriendActiveBothWays(user1_id, user2_id)) {
-			return false;
-		}
-
-		// 开启事务
 		con->setAutoCommit(false);
-		// 1. 查询是否已存在私聊并加行级锁
-		int uid1 = std::min(user1_id, user2_id);
-		int uid2 = std::max(user1_id, user2_id);
-		std::string check_sql =
-			"SELECT thread_id FROM private_chat "
-			"WHERE (user1_id = ? AND user2_id = ?) OR (user1_id = ? AND user2_id = ?) "
-			"FOR UPDATE;";
-
-		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(check_sql));
-		pstmt->setInt64(1, uid1);
-		pstmt->setInt64(2, uid2);
-		pstmt->setInt64(3, uid2);
-		pstmt->setInt64(4, uid1);
-		std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
-
-		if (res->next()) {
-			// 如果已存在，返回该 thread_id
-			thread_id = res->getInt("thread_id");
-			con->commit();  // 提交事务
-			return true;
-		}
-
-		// 2. 如果未找到，创建新的 chat_thread 和 private_chat 记录
-		// 在 chat_thread 表插入新记录
-		std::string insert_chat_thread_sql =
-			"INSERT INTO chat_thread (created_at) VALUES (NOW());";
-
-		std::unique_ptr<sql::PreparedStatement> pstmt_insert_thread(con->prepareStatement(insert_chat_thread_sql));
-		pstmt_insert_thread->executeUpdate();
-
-		// 获取新插入的 thread_id
-		std::string get_last_insert_id_sql = "SELECT LAST_INSERT_ID();";
-		std::unique_ptr<sql::PreparedStatement> pstmt_last_insert_id(con->prepareStatement(get_last_insert_id_sql));
-		std::unique_ptr<sql::ResultSet> res_last_id(pstmt_last_insert_id->executeQuery());
-		res_last_id->next();
-		thread_id = res_last_id->getInt(1);
-
-		// 3. 在 private_chat 表插入新记录
-		std::string insert_private_chat_sql =
-			"INSERT INTO private_chat (thread_id, user1_id, user2_id, created_at) "
-			"VALUES (?, ?, ?, NOW());";
-
-		std::unique_ptr<sql::PreparedStatement> pstmt_insert_private(con->prepareStatement(insert_private_chat_sql));
-		pstmt_insert_private->setInt64(1, thread_id);
-		pstmt_insert_private->setInt64(2, uid1);
-		pstmt_insert_private->setInt64(3, uid2);
-		pstmt_insert_private->executeUpdate();
-
-		// 提交事务
+		thread_id = EnsurePrivateChat(*con, user1_id, user2_id);
+		if (thread_id <= 0) return false;
 		con->commit();
 		return true;
-	}
-	catch (sql::SQLException& e) {
-		std::cerr << "SQLException: " << e.getErrorCode() << std::endl;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
 		return false;
 	}
-	return false;
 }
 
 std::shared_ptr<PageResult> MysqlDao::LoadChatMsg(int thread_id, int last_message_id, int page_size)
@@ -527,64 +551,21 @@ bool MysqlDao::MarkThreadRead(int user_id, int thread_id, int last_read_message_
         return false;
     }
 }
-bool MysqlDao::AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas) {
+bool MysqlDao::AddChatMsg(std::vector<ChatMessage>& chat_datas) {
 	auto con = pool_->getConnection();
-	if (!con) {
-		return false;
-	}
-	Defer defer([this, &con]() {
-		pool_->returnConnection(std::move(con));
-		});
-
+	if (!con) return false;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
 	try {
 		con->setAutoCommit(false);
-		auto insert_stmt = std::unique_ptr<sql::PreparedStatement>(
-			con->prepareStatement(
-				"INSERT INTO chat_message "
-				"(thread_id, sender_id, recv_id, unique_id, content, created_at, updated_at, status) "
-				"VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?) "
-				"ON DUPLICATE KEY UPDATE message_id = LAST_INSERT_ID(message_id), updated_at = updated_at"
-			)
-		);
-
-		for (auto& msg : chat_datas) {
-			insert_stmt->setUInt64(1, msg->thread_id);
-			insert_stmt->setUInt64(2, msg->sender_id);
-			insert_stmt->setUInt64(3, msg->recv_id);
-			insert_stmt->setString(4, msg->unique_id);
-			insert_stmt->setString(5, msg->content);
-			insert_stmt->setString(6, msg->chat_time);
-			insert_stmt->setString(7, msg->chat_time);
-			insert_stmt->setInt(8, msg->status);
-			insert_stmt->executeUpdate();
-
-			std::unique_ptr<sql::Statement> keyStmt(con->createStatement());
-			std::unique_ptr<sql::ResultSet> rs(keyStmt->executeQuery("SELECT LAST_INSERT_ID()"));
-			if (rs->next()) {
-				msg->message_id = rs->getUInt64(1);
-			}
-			else {
-				con->rollback();
-				return false;
-			}
-		}
-
+		if (!InsertMessages(*con, chat_datas)) return false;
 		con->commit();
-		con->setAutoCommit(true);
 		return true;
-	}
-	catch (sql::SQLException& e) {
-		std::cerr << "SQLException: " << e.getErrorCode() << std::endl;
-		try {
-			con->rollback();
-			con->setAutoCommit(true);
-		}
-		catch (sql::SQLException& cleanup_e) {
-			std::cerr << "SQLException cleanup: " << cleanup_e.getErrorCode() << std::endl;
-		}
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
 		return false;
 	}
 }
+
 ErrorCodes MysqlDao::UpdateFriendRemark(int self_id, int friend_id, const std::string& remark) {
 	auto con = pool_->getConnection();
 	if (!con) return ProfileUpdateFailed;

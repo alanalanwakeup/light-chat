@@ -57,7 +57,7 @@ std::shared_ptr<PageResult> MysqlMgr::LoadChatMsg(int threadId, int lastId, int 
 	return _dao.LoadChatMsg(threadId, lastId, pageSize);
 }
 
-bool MysqlMgr::AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas) {
+bool MysqlMgr::AddChatMsg(std::vector<ChatMessage>& chat_datas) {
 	return _dao.AddChatMsg(chat_datas);
 }
 bool MysqlMgr::MarkThreadRead(int user_id, int thread_id, int last_read_message_id) {

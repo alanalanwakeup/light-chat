@@ -260,20 +260,12 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, int uid, co
 			});
 		return;
 	}
-	std::vector<std::shared_ptr<ChatMessage>> chat_datas;
+	std::vector<ChatMessage> chat_datas;
 	auto timestamp = getCurrentTimestamp();
 	for (const auto& txt_obj : arrays) {
 		auto content = txt_obj["content"].asString();
 		auto unique_id = txt_obj["unique_id"].asString();
-		auto chat_msg = std::make_shared<ChatMessage>();
-		chat_msg->chat_time = timestamp;
-		chat_msg->sender_id = uid;
-		chat_msg->recv_id = touid;
-		chat_msg->unique_id = unique_id;
-		chat_msg->thread_id = thread_id;
-		chat_msg->content = content;
-		chat_msg->status = 2;
-		chat_datas.push_back(chat_msg);
+		chat_datas.push_back({0, thread_id, uid, touid, unique_id, content, timestamp, 2});
 	}
 
 	//插入数据库
@@ -285,11 +277,11 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, int uid, co
 
 	for (const auto& chat_data : chat_datas) {
 		Json::Value  chat_msg;
-		chat_msg["message_id"] = chat_data->message_id;
-		chat_msg["unique_id"] = chat_data->unique_id;
-		chat_msg["content"] = chat_data->content;
-		chat_msg["status"] = chat_data->status;
-		chat_msg["chat_time"] = chat_data->chat_time;
+		chat_msg["message_id"] = chat_data.message_id;
+		chat_msg["unique_id"] = chat_data.unique_id;
+		chat_msg["content"] = chat_data.content;
+		chat_msg["status"] = chat_data.status;
+		chat_msg["chat_time"] = chat_data.chat_time;
 		rtvalue["chat_datas"].append(chat_msg);
 	}
 
@@ -327,10 +319,10 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, int uid, co
 	text_msg_req.set_thread_id(thread_id);
 	for (const auto& chat_data : chat_datas) {
 		auto *text_msg = text_msg_req.add_textmsgs();
-		text_msg->set_unique_id(chat_data->unique_id);
-		text_msg->set_msgcontent(chat_data->content);
-		text_msg->set_msg_id(chat_data->message_id);
-		text_msg->set_chat_time(chat_data->chat_time);
+		text_msg->set_unique_id(chat_data.unique_id);
+		text_msg->set_msgcontent(chat_data.content);
+		text_msg->set_msg_id(chat_data.message_id);
+		text_msg->set_chat_time(chat_data.chat_time);
 	}
 
 	//发送通知 todo...

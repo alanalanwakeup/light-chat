@@ -24,7 +24,7 @@ public:
 
 	bool CreatePrivateChat(int user1_id, int user2_id, int &thread_id);
 	std::shared_ptr<PageResult> LoadChatMsg(int threadId, int lastId, int pageSize);
-	bool AddChatMsg(std::vector<std::shared_ptr<ChatMessage>>& chat_datas);
+	bool AddChatMsg(std::vector<ChatMessage>& chat_datas);
 	bool MarkThreadRead(int user_id, int thread_id, int last_read_message_id);
 	int PrivatePeer(int thread_id, int uid);
 	ErrorCodes UpdateFriendRemark(int self_id, int friend_id, const std::string& remark);
