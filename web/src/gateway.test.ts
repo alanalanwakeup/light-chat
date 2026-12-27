@@ -57,11 +57,11 @@ function start() {
   return gateway.login(credentials, new AbortController().signal)
 }
 
-async function connect() {
+async function connect(info = login) {
   const connecting = start()
   await vi.advanceTimersByTimeAsync(0)
   socket.open()
-  socket.reply(1006, login)
+  socket.reply(1006, info)
   return connecting
 }
 
@@ -183,8 +183,8 @@ function ack(request: ReturnType<FakeSocket['last']>, id = 41) {
   return { error: 0, thread_id, fromuid, touid, chat_datas: [{ ...row, ...text_array[0], message_id: id }] }
 }
 
-async function ready() {
-  const session = await connect()
+async function ready(info = login) {
+  const session = await connect(info)
   const loading = session.conversations()
   socket.reply(1026, page)
   await loading
@@ -349,6 +349,169 @@ function history(ids: number[], more = false) {
 async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
+
+describe('从联系人发起首次私聊', () => {
+  const relation = { error: 0, uid: 7, friend_id: 10, relation_active: true,
+    name: '十号', lightchat_id: 'demoten' }
+  const created = { error: 0, uid: 7, other_id: 10, thread_id: 12 }
+  const first = { ...push, thread_id: 12, fromuid: 10 }
+  const next = { ...thread, thread_id: 12, user2_id: 10, latest_message_id: 41, unread_count: 1 }
+
+  it('历史查询期间串行检查关系，双击只创建一次，重开复用同一私聊和备注', async () => {
+    const { session, chat } = await ready({ ...login, friend_list: [
+      login.friend_list[0], { ...login.friend_list[1], remark: '丙' },
+    ] })
+    chat.view(9)
+    const opening = session.openChat!(10)
+    const again = session.openChat!(10)
+    expect(socket.last().id).toBe(1029)
+    socket.reply(1030, { ...history([]), last_message_id: 0 })
+    await flush()
+    expect(socket.last()).toEqual({ id: 1045, body: { uid: 7, friend_id: 10 } })
+    socket.reply(1046, relation)
+    await flush()
+    expect(socket.last()).toEqual({ id: 1027, body: { uid: 7, other_id: 10 } })
+    socket.reply(1028, created)
+    expect(await Promise.all([opening, again])).toEqual([12, 12])
+    expect(await session.conversations()).toMatchObject([{ id: 9 },
+      { id: 12, peer: { id: 10, name: '丙', handle: 'demoten' }, unread: 0 }])
+    const reopen = session.openChat!(10)
+    expect(socket.last().id).toBe(1045)
+    socket.reply(1046, relation)
+    expect(await reopen).toBe(12)
+    expect(socket.send.mock.calls.map(([s]) => JSON.parse(s).id)).toEqual([1005, 1025, 1029, 1045, 1027, 1045])
+    expect(chat.send(12, '好')).toBe(true)
+    expect(socket.last().body).toMatchObject({ fromuid: 7, touid: 10, thread_id: 12 })
+    session.close()
+  })
+
+  it.each([{ relation_active: false }, { error: 1011 }, { friend_id: 8 }, { uid: 8 },
+    { relation_active: 'true' }])('检查关系失败时不建聊（用例 %#）', async fields => {
+    const { session } = await ready()
+    const result = expect(session.openChat!(10)).rejects.toThrow()
+    socket.reply(1046, { ...relation, ...fields })
+    await result
+    expect(socket.last().id).toBe(1045)
+    expect(await session.conversations()).toHaveLength(1)
+    session.close()
+  })
+
+  it.each([{ error: 1017 }, { other_id: 8 }, { uid: 8 }, { thread_id: 9 }, { thread_id: 0 }])(
+    '拒绝错误、串号或冲突的建聊结果（用例 %#）', async fields => {
+      const { session, chat } = await ready()
+      const result = expect(session.openChat!(10)).rejects.toThrow()
+      socket.reply(1046, relation)
+      await flush()
+      socket.reply(1028, { ...created, ...fields })
+      await result
+      expect(chat.send(12, '好')).toBe(false)
+      expect(await session.conversations()).toMatchObject([{ id: 9, peer: { id: 8 } }])
+      session.close()
+    })
+
+  it('新会话推送只查一次列表，合并快照、重复推送及历史，不影响原会话', async () => {
+    const { session, chat } = await ready()
+    chat.send(9, '待确认')
+    socket.reply(1019, first)
+    socket.reply(1019, first)
+    expect(socket.last()).toEqual({ id: 1025, body: { uid: 7, thread_id: 0 } })
+    expect(await session.conversations()).toHaveLength(1)
+    socket.reply(1026, { ...page, threads: [thread, next] })
+    await flush()
+    const items = await session.conversations()
+    expect(items).toMatchObject([{ id: 9, messages: [{ state: 'sending' }] },
+      { id: 12, unread: 1, messages: [{ id: 41, text: '好' }] }])
+    chat.view(12)
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 0 } })
+    socket.reply(1030, { ...history([41]), thread_id: 12, chat_datas: [{ ...historyRow(41, 10), thread_id: 12 }] })
+    await flush()
+    socket.reply(1019, first)
+    expect((await session.conversations())[1]).toMatchObject({ sync: 'ready', unread: 1, messages: [{ id: 41 }] })
+    session.close()
+  })
+
+  it('首条推送早于列表完成，未核实成员前不展示，错误匹配不能建聊', async () => {
+    const session = await connect()
+    const loading = session.conversations()
+    socket.reply(1019, first)
+    socket.reply(1026, page)
+    await loading
+    expect(socket.last().id).toBe(1025)
+    socket.reply(1026, { ...page, threads: [thread, { ...next, user2_id: 11 }] })
+    await flush()
+    expect(await session.conversations()).toHaveLength(1)
+    session.close()
+  })
+
+  it('建聊应答前收到首条推送，两个入口合并为一条会话，连续来信各计一次', async () => {
+    const { session } = await ready()
+    const opening = session.openChat!(10)
+    socket.reply(1046, relation)
+    await flush()
+    socket.reply(1019, first)
+    socket.reply(1019, { ...first, chat_datas: [{ ...row, message_id: 42 }] })
+    expect(socket.last().id).toBe(1027)
+    socket.reply(1028, created)
+    expect(await opening).toBe(12)
+    expect(socket.last().id).toBe(1025)
+    socket.reply(1026, { ...page, threads: [thread, next] })
+    await flush()
+    socket.reply(1019, first)
+    expect(await session.conversations()).toMatchObject([{ id: 9 },
+      { id: 12, unread: 2, latestId: 42, messages: [{ id: 41 }, { id: 42 }] }])
+    session.close()
+  })
+
+  it('重新核对关系时保留已知资料，旧的成功响应不能覆盖更新的失败', async () => {
+    const { session } = await ready()
+    const old = session.refreshFriend!(10)
+    const latest = session.refreshFriend!(10)
+    socket.reply(1046, relation)
+    await flush()
+    expect(await old).toBe(false)
+    expect(session.contacts[1].relation).toBe('checking')
+    socket.reply(1046, { ...relation, relation_active: false })
+    expect(await latest).toBe(false)
+    expect(session.contacts[1].relation).toBe('inactive')
+    const retry = session.refreshFriend!(10)
+    socket.reply(1046, { error: 0, uid: 7, friend_id: 10, relation_active: true })
+    expect(await retry).toBe(true)
+    expect(session.contacts[1]).toMatchObject({ name: '十号', relation: 'active' })
+    session.close()
+  })
+
+  it('查询失败、关系失效及明确的发信拒绝均禁止继续发送或重试', async () => {
+    const { session, chat } = await ready()
+    const check = session.refreshFriend!(8)
+    expect(chat.send(9, '好')).toBe(false)
+    socket.reply(1046, { ...relation, friend_id: 8, error: 1011 })
+    expect(await check).toBe(false)
+    expect(chat.send(9, '好')).toBe(false)
+    const retry = session.refreshFriend!(8)
+    socket.reply(1046, { ...relation, friend_id: 8, name: '新名字' })
+    expect(await retry).toBe(true)
+    expect(chat.send(9, '好')).toBe(true)
+    const key = socket.last().body.text_array[0].unique_id
+    socket.reply(1018, { error: 1017, fromuid: 7, touid: 8, thread_id: 9 })
+    expect((await session.conversations())[0]).toMatchObject({
+      peer: { name: '甲', relation: 'inactive' }, messages: [{ state: 'failed' }],
+    })
+    expect(chat.send(9, '好')).toBe(false)
+    chat.retry(9, key)
+    expect(socket.send).toHaveBeenCalledTimes(5)
+    session.close()
+  })
+
+  it('退出期间取消排队的建聊，不处理迟到的查询结果', async () => {
+    const { session, chat } = await ready()
+    chat.view(9)
+    const opening = expect(session.openChat!(10)).rejects.toThrow()
+    session.close()
+    socket.reply(1030, history([41]))
+    await opening
+    expect(socket.last().id).toBe(1029)
+  })
+})
 
 describe('历史和已读同步', () => {
   it('列表快照、提前推送及乱序历史按服务端 ID 合并，未读不重复累计', async () => {

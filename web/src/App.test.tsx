@@ -300,6 +300,80 @@ describe('发送与接收', () => {
   })
 })
 
+describe('联系人发起私聊', () => {
+  function prepare() {
+    const ui = setup()
+    const session = ui.session()
+    const write = vi.fn()
+    const messaging = new TextChat(account.id, write, session.closed)
+    messaging.initialize(threads)
+    const refreshFriend = vi.fn().mockResolvedValue(true)
+    const openChat = vi.fn<NonNullable<Session['openChat']>>()
+    ui.client.login.mockResolvedValueOnce({ ...session, messaging, refreshFriend, openChat })
+    return { ...ui, refreshFriend, openChat, messaging, write, peer: session.contacts[2] }
+  }
+
+  it('无会话时也能发起私聊，等待中禁用按钮，成功后只向新联系人发信', async () => {
+    const { enter, user, messaging, openChat, refreshFriend, peer, write } = prepare()
+    const opening = deferred<number>()
+    openChat.mockReturnValue(opening.promise)
+    await enter()
+    await screen.findByRole('log')
+    await user.click(button('联系人'))
+    await user.click(button(/朋友乙/))
+    expect(refreshFriend).toHaveBeenLastCalledWith(5)
+    await user.dblClick(button('发消息'))
+    expect(button('正在打开…')).toBeDisabled()
+    expect(openChat).toHaveBeenCalledTimes(1)
+    expect(openChat).toHaveBeenCalledWith(5)
+    await act(async () => {
+      messaging.addThread({ id: 32, peer, messages: [] })
+      opening.resolve(32)
+    })
+    expect(screen.getByRole('heading', { name: '朋友乙' })).toBeVisible()
+    await user.type(draft(), '好{Enter}')
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ thread_id: 32, touid: 5 }))
+  })
+
+  it('建聊失败可重试，切换联系人后迟到的建聊不会把页面切走', async () => {
+    const { enter, user, messaging, openChat, peer } = prepare()
+    const opening = deferred<number>()
+    openChat.mockRejectedValueOnce(new Error()).mockReturnValueOnce(opening.promise)
+    await enter()
+    await user.click(button('联系人'))
+    await user.click(button(/朋友乙/))
+    await user.click(button('发消息'))
+    expect(await screen.findByRole('alert')).toHaveTextContent('无法打开会话')
+    await user.click(button('发消息'))
+    await user.click(button(/Lin/))
+    await act(async () => {
+      messaging.addThread({ id: 32, peer, messages: [] })
+      opening.resolve(32)
+    })
+    expect(screen.getByRole('heading', { name: 'Lin' })).toBeVisible()
+    expect(screen.queryByRole('log')).not.toBeInTheDocument()
+  })
+
+  it('关系查询失败或失效时保留草稿并禁止按钮和回车发送，允许重新检查', async () => {
+    const { enter, user, messaging, refreshFriend, write } = prepare()
+    await enter()
+    await screen.findByRole('log')
+    await user.type(draft(), '草稿')
+    for (const relation of ['checking', 'error', 'inactive'] as const) {
+      act(() => messaging.updatePeer({ ...threads[0].peer, relation }))
+      expect(button('发送消息')).toBeDisabled()
+      await user.type(draft(), '{Enter}')
+      expect(write).not.toHaveBeenCalled()
+      expect(draft()).toHaveValue('草稿')
+    }
+    expect(screen.getByRole('alert')).toHaveTextContent('好友关系已失效')
+    await user.click(button('重新检查'))
+    expect(refreshFriend).toHaveBeenLastCalledWith(1)
+    act(() => messaging.updatePeer({ ...threads[0].peer, relation: 'active' }))
+    expect(button('发送消息')).toBeEnabled()
+  })
+})
+
 describe('桌面导航与输入工具', () => {
   it('账号菜单支持 Esc 和点外部关闭，切换列表可从联系人返回私聊', async () => {
     const { user, enter } = setup()
