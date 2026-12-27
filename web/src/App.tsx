@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ArrowLeft, Inbox, MessageCircle } from 'lucide-react'
+import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
 import { Avatar } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
@@ -45,6 +45,22 @@ function threadPreview(draft: string | undefined, last?: Message, hasHistory?: b
   return last.text
 }
 
+function FriendNoticeBar({ notices }: { notices: NonNullable<Session['friendNotices']> }) {
+  const notice = useSyncExternalStore(notices.subscribe, notices.current)
+  if (!notice) return null
+  const { sender, message } = notice
+  return (
+    <div className="friend-notice" role="status" aria-label="好友申请通知" aria-atomic="true">
+      <Avatar person={sender} />
+      <div className="summary">
+        <strong><bdi title={sender.name}>{sender.name}</bdi> 请求添加好友</strong>
+        <span title={message}>{message}</span>
+      </div>
+      <button className="icon" aria-label="关闭好友申请通知" onClick={notices.dismiss}><X /></button>
+    </div>
+  )
+}
+
 const localConnection = { online: () => true, subscribe: () => () => {} }
 
 function InboxView({ session, onLogout }: { session: Session, onLogout: () => void }) {
@@ -84,6 +100,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const showLocalList = !session.searchUser || !query.trim() || (directory ? people : filtered).length > 0
   const visible = useSyncExternalStore(watchVisibility,
     () => !document.hidden && (selected !== undefined || !narrow()?.matches))
+  const narrowDetail = useSyncExternalStore(watchVisibility, () => selected !== undefined && !!narrow()?.matches)
+  const notice = session.friendNotices && <FriendNoticeBar notices={session.friendNotices} />
   const peerId = directory ? person?.id : active?.peer.id
 
   useLayoutEffect(() => {
@@ -126,6 +144,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         <h1 className="sr-only">{label}</h1>
         <UserSearch session={session} label={label} query={query} selected={selected}
           ready={online && list.status === 'ready'} change={search} enterChat={id => switchList(false, id)} />
+        {!narrowDetail && notice}
         {directory && showLocalList && <div className="group-label">联系人</div>}
         <div className="threads">
           {!directory && list.status === 'loading' && <p role="status">正在加载会话…</p>}
@@ -170,6 +189,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
           })}
         </div>
       </aside>
+      {narrowDetail && notice}
       {directory && person ? (
         <section className="chat details">
           <header>

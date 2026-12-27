@@ -1,4 +1,4 @@
-import { friendTextProblem, type Account, type ChatClient, type Conversation, type SearchResult, type Session } from './client'
+import { friendTextProblem, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session } from './client'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -75,6 +75,8 @@ class OnlineSession implements Session {
   private attempt = 0
   private retryTimer?: number
   private loading?: Promise<readonly Conversation[]>
+  private notices: FriendNotice[] = []
+  private noticeListeners = new Set<() => void>()
   private applying = new Set<number>()
   private saving = new Map<number, Promise<void>>()
   private opening = new Map<number, Promise<number>>()
@@ -82,6 +84,18 @@ class OnlineSession implements Session {
   readonly messaging: TextChat
   account: Account
   contacts: readonly Account[]
+
+  readonly friendNotices = {
+    current: () => this.notices[0],
+    subscribe: (listener: () => void) => {
+      this.noticeListeners.add(listener)
+      return () => this.noticeListeners.delete(listener)
+    },
+    dismiss: () => {
+      this.notices.shift()
+      for (const listener of this.noticeListeners) listener()
+    },
+  }
 
   readonly connection = {
     online: () => this.connected,
@@ -129,6 +143,16 @@ class OnlineSession implements Session {
   }
 
   private start(channel: Channel) {
+    channel.listenForFriendRequests(body => {
+      const id = body.applyuid
+      if (body.error !== 0 || (body.touid !== undefined && body.touid !== this.uid) ||
+          typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || id === this.uid ||
+          typeof body.desc !== 'string' || friendTextProblem(body.desc, '验证消息')) return
+      const sender = profile({ uid: id, name: body.name, lightchat_id: body.lightchat_id })
+      const notice = { sender, message: body.desc.trim() }
+      this.notices = [notice, ...this.notices.filter(item => item.sender.id !== id)]
+      for (const listener of this.noticeListeners) listener()
+    })
     channel.onText = (id, body) => this.messaging.receive(id, body)
     channel.startHeartbeat(this.uid)
   }
@@ -342,6 +366,8 @@ class OnlineSession implements Session {
     this.connected = false
     this.ticket = ''
     this.listeners.clear()
+    this.noticeListeners.clear()
+    this.notices = []
     this.lifetime.abort()
     this.channel.close()
   }

@@ -20,6 +20,9 @@ export class Channel {
   private deadline?: number
   permanent = false
   readonly closed = this.lifetime.signal
+  // 跨节点通知可能在服务端绑定会话之后、1006 之前到达。
+  private earlyRequests: Body[] = []
+  private onFriendRequest = (body: Body) => { this.earlyRequests.push(body) }
   onText?: (id: 1018 | 1019, body: Body) => void
 
   constructor(private socket: WebSocket) {
@@ -27,6 +30,8 @@ export class Channel {
     socket.onmessage = event => {
       try {
         const { id, body } = object(JSON.parse(event.data))
+        if (this.closed.aborted) return
+        if (id === 1011) return this.onFriendRequest(object(body))
         if (id === 1018 || id === 1019) return this.onText?.(id, object(body))
         if (id === 1024 && this.deadline !== undefined) {
           if (object(body).error !== 0) return this.close()
@@ -40,6 +45,12 @@ export class Channel {
         this.close(true)
       }
     }
+  }
+
+  listenForFriendRequests(receive: (body: Body) => void) {
+    this.onFriendRequest = receive
+    for (const body of this.earlyRequests) receive(body)
+    this.earlyRequests = []
   }
 
   // 1024 独立分发，等待历史或已读应答时也能检测连接。
@@ -63,6 +74,8 @@ export class Channel {
     this.lifetime.abort()
     this.pending?.reject()
     this.onText = undefined
+    this.onFriendRequest = () => {}
+    this.earlyRequests = []
     const socket = this.socket
     socket.onopen = socket.onerror = socket.onclose = socket.onmessage = null
     socket.close()

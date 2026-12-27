@@ -165,6 +165,23 @@ aside { background: #f7f7f8; }
 }
 .lookup-user .avatar { width: 40px; height: 40px; }
 .lookup-user strong { color: #222; font-weight: 400; font-size: 15px; }
+.friend-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 8px 8px 12px;
+  background: #fff;
+  border-bottom: 1px solid #e6e6e6;
+}
+.friend-notice .avatar { width: 36px; height: 36px; }
+.friend-notice .summary { line-height: 21px; }
+.friend-notice .summary strong { display: flex; gap: 4px; font-size: 14px; }
+.friend-notice bdi { overflow: hidden; text-overflow: ellipsis; }
+.friend-notice .summary span { font-size: 13px; color: #666; }
+.friend-notice .icon { width: 26px; height: 30px; color: #777; }
+.friend-notice .icon:hover { background: #eee; }
 /* 旧版 ApplyFriend 使用 361 × 230 的窗口和两行单行输入框。 */
 .apply-action { padding: 0 14px 12px 68px; }
 .apply-action > button { font-size: 14px; color: #158f52; }
@@ -416,6 +433,8 @@ textarea {
   .inbox { grid-template-columns: 56px minmax(0, 1fr); }
   .inbox:not(.opened) > section, .opened aside, .opened .sidebar { display: none; }
   .opened { grid-template-columns: minmax(0, 1fr); }
+  .opened:has(> .friend-notice) { grid-template-rows: auto minmax(0, 1fr); }
+  .friend-notice .icon { width: 40px; height: 40px; }
   .thread[aria-current="true"] { background: transparent; }
   .details header { display: flex; }
   .back { display: inline-grid; width: 40px; height: 40px; }

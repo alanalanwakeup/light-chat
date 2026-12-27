@@ -350,6 +350,75 @@ async function flush() {
   await vi.advanceTimersByTimeAsync(0)
 }
 
+describe('在线好友申请通知', () => {
+  const notice = { error: 0, applyuid: 11, name: '十一号', lightchat_id: '00000008', desc: '你好 🌙', icon: '', sex: 0 }
+
+  it('推送不占用申请应答，同一申请人更新，关闭后可见另一人', async () => {
+    const { session } = await ready()
+    const inbox = session.friendNotices!
+    const changed = vi.fn()
+    const unsubscribe = inbox.subscribe(changed)
+    const sent = session.applyFriend!(13, '我是七号', '同学')
+    socket.reply(1011, { ...notice, remark: '私有', request_remark: '私有' })
+    expect(inbox.current()).toEqual({ sender: { id: 11, name: '十一号', handle: '00000008' }, message: '你好 🌙' })
+    socket.reply(1011, { ...notice, applyuid: 12, name: '十二号', desc: '另一人' })
+    socket.reply(1011, { ...notice, desc: '第二次' })
+    expect(inbox.current()?.message).toBe('第二次')
+    expect(changed).toHaveBeenCalledTimes(3)
+    unsubscribe()
+    inbox.dismiss()
+    expect(inbox.current()?.sender.id).toBe(12)
+    inbox.dismiss()
+    expect(inbox.current()).toBeUndefined()
+    expect(changed).toHaveBeenCalledTimes(3)
+    socket.reply(1010, { error: 0 })
+    expect(await sent).toBe('sent')
+    expect(session.contacts).toHaveLength(2)
+    expect(await session.conversations()).toHaveLength(1)
+    session.close()
+  })
+
+  it('绑定后早于登录应答的通知等鉴权通过再显示', async () => {
+    const connecting = start()
+    await flush()
+    socket.open()
+    socket.reply(1011, notice)
+    socket.reply(1006, login)
+    const session = await connecting
+    expect(session.friendNotices?.current()?.message).toBe('你好 🌙')
+    session.close()
+    expect(session.friendNotices?.current()).toBeUndefined()
+  })
+
+  it('忽略异常、本人和错投的通知，正在加载的列表仍可完成', async () => {
+    const session = await connect()
+    const list = session.conversations()
+    for (const fields of [{ error: 1011 }, { applyuid: 7 }, { applyuid: -1 }, { applyuid: '11' },
+      { applyuid: 1.2 }, { touid: 8 }, { desc: 1 }, { desc: ' ' }, { desc: 'a'.repeat(256) }]) {
+      socket.reply(1011, { ...notice, ...fields })
+    }
+    expect(session.friendNotices!.current()).toBeUndefined()
+    socket.reply(1026, page)
+    expect(await list).toHaveLength(1)
+    session.close()
+  })
+
+  it('重连后只接收新连接的申请，被踢下线时清空', async () => {
+    const { session } = await ready()
+    const old = socket.onmessage!
+    socket.onclose?.()
+    await reconnect()
+    socket.reply(1011, notice)
+    socket.reply(1026, page)
+    await flush()
+    old({ data: JSON.stringify({ id: 1011, body: { ...notice, desc: '旧推送' } }) })
+    expect(session.friendNotices!.current()?.message).toBe('你好 🌙')
+    socket.reply(1021, { uid: 7, error: 0 })
+    expect(session.closed.aborted).toBe(true)
+    expect(session.friendNotices!.current()).toBeUndefined()
+  })
+})
+
 describe('发送好友申请', () => {
   it('使用登录账号和原协议字段，确认后不自动建立好友或私聊', async () => {
     const { session } = await ready()

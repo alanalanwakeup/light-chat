@@ -63,7 +63,17 @@ export type SearchResult =
   | { kind: 'friend', id: number }
   | { kind: 'stranger', user: Account }
 
+export interface FriendNotice {
+  sender: Account
+  message: string
+}
+
 export interface Session {
+  friendNotices?: {
+    current(): FriendNotice | undefined
+    subscribe(listener: () => void): () => void
+    dismiss(): void
+  }
   applyFriend?(id: number, message: string, remark: string): Promise<'sent' | 'friends'>
   searchUser?(key: string): Promise<SearchResult>
   updateRemark?(friendId: number, remark: string): Promise<void>

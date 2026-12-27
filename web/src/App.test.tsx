@@ -300,6 +300,48 @@ describe('发送与接收', () => {
   })
 })
 
+describe('在线好友申请通知', () => {
+  it('更新提示不打断输入，切换到联系人仍可查看和关闭', async () => {
+    const { user, client, enter, session, conversations } = setup()
+    const active = session()
+    const chat = new TextChat(account.id, vi.fn(), active.closed)
+    chat.initialize(threads)
+    let current: { sender: Account, message: string } | undefined
+    const listeners = new Set<() => void>()
+    function show(message?: string) {
+      current = message ? { sender: { id: 10, name: 'Ten' }, message } : undefined
+      for (const update of listeners) update()
+    }
+    client.login.mockResolvedValueOnce({ ...active, messaging: chat, friendNotices: {
+      current: () => current,
+      subscribe: update => { listeners.add(update); return () => listeners.delete(update) },
+      dismiss: () => show(),
+    } })
+    await enter()
+    await screen.findByRole('log')
+    await user.type(draft(), '草稿')
+    act(() => show('我是 Ten'))
+    expect(screen.getByLabelText('好友申请通知')).toHaveTextContent('Ten')
+    expect(screen.getByText('我是 Ten')).toBeVisible()
+    act(() => show('第二次'))
+    expect(screen.queryByText('我是 Ten')).not.toBeInTheDocument()
+    expect(screen.getByText('第二次')).toBeVisible()
+    expect(draft()).toHaveFocus()
+    expect(draft()).toHaveValue('草稿')
+    expect(conversations).toHaveBeenCalledOnce()
+    await user.click(button('联系人'))
+    expect(screen.getByText('第二次')).toBeVisible()
+    await user.click(button('关闭好友申请通知'))
+    expect(screen.queryByLabelText('好友申请通知')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ten/ })).not.toBeInTheDocument()
+    act(() => show('再申请'))
+    await user.click(button('账号设置'))
+    await user.click(button('退出登录'))
+    expect(screen.queryByText('再申请')).not.toBeInTheDocument()
+    expect(listeners.size).toBe(0)
+  })
+})
+
 describe('提交好友申请', () => {
   async function prepare(name = '八号') {
     const { user, enter, client, session } = setup()
