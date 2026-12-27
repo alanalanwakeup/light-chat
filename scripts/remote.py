@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import socket
 import subprocess
 import sys
 
@@ -15,10 +16,14 @@ def parse_args(argv):
     for action, help_text in (("build", "同步并编译"), ("test", "同步、编译并执行 CTest"),
                               ("auth", "编译后用临时存储运行三服务鉴权回归"),
                               ("protocol", "运行单节点协议与消息持久化验收"),
-                              ("websocket", "验证 WebSocket 适配、节点选择和会话隔离")):
+                              ("websocket", "验证 WebSocket 适配、节点选择和会话隔离"),
+                              ("browser", "构建前后端并在隔离浏览器中验证登录和会话")):
         command = commands.add_parser(action, help=help_text)
         command.add_argument("--config", choices=["Debug", "Release"], default="Debug")
         command.add_argument("--fresh", action="store_true", help="使用新的构建目录，保留已有目录")
+        if action == "browser":
+            command.add_argument("--tunnel", action="store_true",
+                                 help="通过本机 SSH 回环转发验证浏览器访问")
         if action == "test":
             command.add_argument("-R", "--filter", help="按 CTest 正则表达式筛选用例")
         if action == "websocket":
@@ -46,16 +51,37 @@ def runner_source():
 def invoke(ssh, options, hashes):
     # 参数随标准输入发送，不拼入 Shell 命令。
     code = runner_source()
-    if options["action"] in ("auth", "protocol", "websocket"):
+    if options["action"] in ("auth", "protocol", "websocket", "browser"):
         for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
-    if options["action"] in ("protocol", "websocket"):
+    if options["action"] == "browser":
+        script = Path(__file__).with_name("browser_checks.mjs").read_text(encoding="utf-8")
+        code += f"BROWSER_CHECKS = {script!r}\n"
+    if options["action"] in ("protocol", "websocket", "browser"):
         name = options["action"] + "_checks.py"
         code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
     code += f"raise SystemExit(remote_main(sys.modules[__name__], {options!r}, {hashes!r}))\n"
     sys.stdout.flush()
     result = subprocess.run([*ssh, "python3 -IB -"], input=code.encode())
     return result.returncode
+
+
+def browser_tunnel(ssh):
+    # Chromium 也在远端。经本机的临时回环端口访问 Vite，两条转发随本次 SSH 一起退出。
+    probe = ("python3 -IB -c 'import socket; a,b=socket.socket(),socket.socket(); "
+             'a.bind(("127.0.0.1",0)); b.bind(("127.0.0.1",0)); '
+             "print(a.getsockname()[1],b.getsockname()[1])'")
+    entry, preview = map(int, subprocess.check_output([*ssh, probe]).split())
+    if not (1024 <= entry <= 65535 and 1024 <= preview <= 65535 and entry != preview):
+        raise ValueError("浏览器验收端口无效")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        local = sock.getsockname()[1]
+    command = ssh.copy()
+    command[command.index("ClearAllForwardings=yes")] = "ExitOnForwardFailure=yes"
+    command[1:1] = ["-L", f"127.0.0.1:{local}:127.0.0.1:{preview}",
+                    "-R", f"127.0.0.1:{entry}:127.0.0.1:{local}"]
+    return command, (entry, preview)
 
 
 def main(argv):
@@ -65,6 +91,8 @@ def main(argv):
             ssh, hashes = sync_source.connect(), None
         else:
             ssh, hashes = sync_source.run(dry_run=False)
+        if args.action == "browser" and args.tunnel:
+            ssh, args.ports = browser_tunnel(ssh)
         code = invoke(ssh, vars(args), hashes)
         if code == 255:
             print("SSH 连接失败或中断", file=sys.stderr)

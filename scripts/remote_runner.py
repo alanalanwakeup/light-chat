@@ -111,7 +111,7 @@ def vitest_result(report, returncode, log):
     return 0 if not returncode and report.get("success") is True else TEST_FAILED
 
 
-def check_web(root, out, hashes, log):
+def check_web(root, out, hashes, log, browser=None):
     # 仅复制本次同步清单中的文件，避开未受管的 .env 和 npm 配置。
     cache = root / "cache/npm"
     if cache.resolve() != cache:
@@ -133,12 +133,14 @@ def check_web(root, out, hashes, log):
         result = stage("Vitest", command, log, cwd=work)
         report = json.loads((work / "report.json").read_bytes())
         code = vitest_result(report, result, log)
+        if not code and browser is not None:
+            return run_integration(root, out / "server", log, {**browser, "work": work})
         if not code:
             shutil.copytree(work / "dist", out / "dist")
         return code
 
 
-def build_and_test(root, out, options, log):
+def build_and_test(root, out, options, log, hashes):
     prefix = root / "deps/gtest-1.14.0/usr"
     server = root / "deps/server/usr"
     if server.resolve() != server:
@@ -151,6 +153,8 @@ def build_and_test(root, out, options, log):
         return CONFIGURE_FAILED
     if stage("编译", ["cmake", "--build", str(out), "--parallel", "2"], log):
         return BUILD_FAILED
+    if options["action"] == "browser":
+        return check_web(root, out, hashes, log, browser=options)
     if options["action"] == "build":
         return 0
     if options["action"] in ("auth", "protocol", "websocket"):
@@ -191,7 +195,7 @@ def run_logged(root, logs, options, hashes):
             if options["action"] == "web":
                 code = check_web(root, out, hashes, log)
             else:
-                code = build_and_test(root, out, options, log)
+                code = build_and_test(root, out, options, log, hashes)
         except ET.ParseError:
             log("CTest 报告格式错误")
             code = 1

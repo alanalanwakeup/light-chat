@@ -10,6 +10,7 @@ import xml.etree.ElementTree as ET
 
 import remote
 import remote_runner as runner
+import sync_source
 
 
 class TestReports(unittest.TestCase):
@@ -81,6 +82,37 @@ class TestVitestReports(unittest.TestCase):
 
 
 class TestClient(unittest.TestCase):
+    @patch("remote.socket.socket")
+    @patch("remote.subprocess.check_output", return_value=b"43120 43121\n")
+    def test_browser_tunnel_uses_only_loopback_and_preserves_sync(self, _, socket):
+        socket.return_value.__enter__.return_value.getsockname.return_value = ("127.0.0.1", 51000)
+        ssh = sync_source.ssh_command("test-host")
+        command, ports = remote.browser_tunnel(ssh)
+        self.assertEqual(ports, (43120, 43121))
+        self.assertIn("ClearAllForwardings=yes", ssh)
+        self.assertIn("ExitOnForwardFailure=yes", command)
+        self.assertIn("ForwardAgent=no", command)
+        self.assertIn("StrictHostKeyChecking=yes", command)
+        self.assertEqual(command[1:5], [
+            "-L", "127.0.0.1:51000:127.0.0.1:43121", "-R", "127.0.0.1:43120:127.0.0.1:51000"])
+
+    @patch("remote.subprocess.check_output")
+    def test_browser_rejects_invalid_endpoints(self, probe):
+        for value in (b"0 43121", b"43120 65536", b"43120 43120", b"not-a-port"):
+            probe.return_value = value
+            with self.assertRaises(ValueError):
+                remote.browser_tunnel(["ssh"])
+
+    @patch("remote.browser_tunnel", return_value=(["tunnel"], (43120, 43121)))
+    @patch("remote.invoke", return_value=5)
+    @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
+    def test_browser_forwards_only_on_request(self, _, invoke, tunnel):
+        self.assertEqual(remote.main(["browser"]), 5)
+        tunnel.assert_not_called()
+        self.assertEqual(remote.main(["browser", "--tunnel"]), 5)
+        self.assertEqual(invoke.call_args.args[0], ["tunnel"])
+        self.assertEqual(invoke.call_args.args[1]["ports"], (43120, 43121))
+
     @patch("remote.invoke", return_value=5)
     @patch("sync_source.run", return_value=(["ssh"], {"web/index.html": "hash"}))
     def test_web_uses_fresh_build_and_propagates_status(self, sync, invoke):
@@ -108,16 +140,17 @@ class TestClient(unittest.TestCase):
 
     @patch("remote.subprocess.run", return_value=Mock(returncode=0))
     def test_only_integrations_send_storage_helpers(self, run):
-        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web"):
+        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser"):
             with self.subTest(action=action):
                 remote.invoke(["ssh"], {"action": action}, {})
                 program = run.call_args.kwargs["input"]
                 compile(program, "<remote>", "exec")
                 for helper in (b"class Storage:", b"def verify_storage(", b"def run_integration("):
-                    self.assertEqual(helper in program, action in ("auth", "protocol", "websocket"))
+                    self.assertEqual(helper in program, action in ("auth", "protocol", "websocket", "browser"))
                 self.assertEqual(b"def verify_protocol(" in program, action == "protocol")
                 self.assertEqual(b"def verify_websocket(" in program, action == "websocket")
-
+                self.assertEqual(b"def verify_browser(" in program, action == "browser")
+                self.assertEqual(b"chromium.launch(" in program, action == "browser")
 
     @patch("remote.invoke")
     @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))

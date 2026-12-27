@@ -156,6 +156,15 @@ def verify_services(db, bin_dir, log, options):
             origin = f"http://{HOST}:{gate}"
             gate_config += (f"[WebSocket]\nOrigin={origin}\n[chatservers]\nName=A,Probe\n[A]\n{node}"
                             f"[Probe]\nName=probe\nHost={HOST}\nPort={probe.getsockname()[1]}\n")
+        if action == "browser":
+            if "ports" in options:
+                entry, preview = options["ports"]
+            else:
+                with socket.socket() as sock:
+                    sock.bind((HOST, 0))
+                    entry = preview = sock.getsockname()[1]
+            origin = f"http://{HOST}:{entry}"
+            gate_config += f"[WebSocket]\nOrigin={origin}\n[chatservers]\nName=A\n[A]\n{node}"
         start("GateServer", gate_config, b"Gate Server listen")
         if action == "auth":
             email = "seven@example.invalid"
@@ -180,7 +189,9 @@ def verify_services(db, bin_dir, log, options):
                 return reply["ws_path"], login
             return login
 
-        if action == "protocol":
+        if action == "browser":
+            verify_browser(db, gate, origin, preview, options["work"], check, sensitive)
+        elif action == "protocol":
             verify_protocol(db, connect, ticket, check, sensitive, log)
         elif action == "websocket":
             verify_websocket(db, gate, origin, probe, ticket, check, sensitive, options["check_idle"])
@@ -188,7 +199,8 @@ def verify_services(db, bin_dir, log, options):
             verify_auth(db, connect, ticket, check, gate, marker, sensitive)
     check("三个服务正常退出且输出无口令、令牌及正文",
           all(value.encode() not in b"".join(output) for value in sensitive))
-    suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket"}[action]
+    suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket",
+             "browser": "浏览器"}[action]
     log(f"{suite}集成检查通过 {passed} 项")
 
 
