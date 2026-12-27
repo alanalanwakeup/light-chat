@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 import xml.etree.ElementTree as ET
 
 import auth_checks
+import mail_checks
 import remote
 import remote_runner as runner
 import serve_preview
@@ -147,6 +148,23 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(run.call_count, 2)
 
 
+class TestMail(unittest.TestCase):
+    def test_extracts_only_expected_delivery(self):
+        from email.message import EmailMessage
+        message = EmailMessage()
+        address = "sample@example.invalid"
+        message["To"] = address
+        message["Subject"] = "验证码"
+        message.set_content("您的验证码为 0a3f。自首次发送起 10 分钟内有效，重新获取不会延长有效期。")
+        self.assertEqual(mail_checks.read_delivery(message.as_bytes(), address), "0a3f")
+        self.assertIsNone(mail_checks.read_delivery(message.as_bytes(), "other@example.invalid"))
+        message.replace_header("Subject", "无关邮件")
+        self.assertIsNone(mail_checks.read_delivery(message.as_bytes(), address))
+        message.replace_header("Subject", "验证码")
+        message.set_content("您的验证码为 0a3f。自首次发送起 3 分钟内有效，重新获取不会延长有效期。")
+        self.assertIsNone(mail_checks.read_delivery(message.as_bytes(), address))
+
+
 class TestPreview(unittest.TestCase):
     def setUp(self):
         self.keys = {"user7": "first-sample", "user8": "second-sample", "admin": "other-sample"}
@@ -171,17 +189,19 @@ class TestPreview(unittest.TestCase):
         self.assertFalse(serve_preview.preview_ready(51000))
         self.assertEqual(client.close.call_count, 3)
 
-    def wait(self):
+    def wait(self, deliveries=()):
         def display(text, *, flush):
             print(text, file=self.output, flush=flush)
-        serve_preview.wait_for_stop(self.stream, [self.server], self.keys, "local", display=display)
+        serve_preview.wait_for_stop(self.stream, [self.server], self.keys, "local", display=display, deliveries=deliveries)
         return self.output.getvalue()
 
     @patch("serve_preview.select.select", return_value=([1], [], []))
     def test_eof_or_unknown_command_never_displays_credentials(self, _):
         for data in (b"", b"0x"):
             self.stream = io.BytesIO(data)
-            self.assertNotIn("sample", self.wait())
+            text = self.wait()
+            for value in self.keys.values():
+                self.assertNotIn(value, text)
 
     @patch("serve_preview.select.select", return_value=([1], [], []))
     def test_explicit_request_only_shows_selected_test_account(self, _):
@@ -191,6 +211,18 @@ class TestPreview(unittest.TestCase):
         self.assertIn(self.keys["user7"], result)
         self.assertNotIn(self.keys["user8"], result)
         self.assertNotIn(self.keys["admin"], result)
+
+    @patch("serve_preview.select.select", return_value=([1], [], []))
+    def test_inbox_only_shows_latest_sample_delivery_on_request(self, _):
+        mail = [("sample@example.invalid", "abc1"), ("sample@example.invalid", "abc2"),
+                ("other@example.invalid", "abc3")]
+        self.assertNotIn("abc", self.wait(mail))
+        self.stream = io.BytesIO(b"c")
+        text = self.wait(mail)
+        self.assertIn("abc2", text)
+        self.assertNotIn("abc1", text)
+        self.assertNotIn("abc3", text)
+        self.assertNotIn("first-sample", text)
 
     @patch("serve_preview.time.monotonic", side_effect=[0, 3600])
     @patch("serve_preview.select.select")
@@ -254,7 +286,9 @@ class TestServe(unittest.TestCase):
             "ports": (51000, 43121),
         }, {"x": "hash"})
 
-    def test_only_interactive_terminal_can_request_temporary_password(self):
+    def test_only_interactive_terminal_can_request_temporary_password_or_code(self):
+        self.assertEqual(remote.serve_input("c", True), b"c")
+        self.assertIsNone(remote.serve_input("c", False))
         self.assertEqual(remote.serve_input("7", True), b"7")
         self.assertEqual(remote.serve_input("8", True), b"8")
         self.assertEqual(remote.serve_input("7", False), None)
@@ -269,6 +303,7 @@ class TestServe(unittest.TestCase):
         code = run.call_args.args[1]
         compile(code, "<serve>", "exec")
         self.assertIn(b"def serve_preview(", code)
+        self.assertIn(b"def mailbox(", code)
         self.assertIn(b"def run_integration(", code)
         self.assertNotIn(b"chromium.launch(", code)
         self.assertNotIn(b"def verify_cluster(", code)
@@ -354,6 +389,7 @@ class TestClient(unittest.TestCase):
                 self.assertEqual(b"def verify_protocol(" in program, action in ("protocol", "verify"))
                 self.assertEqual(b"def verify_websocket(" in program, action in ("websocket", "verify"))
                 self.assertEqual(b"def verify_cluster(" in program, action in ("cluster", "verify"))
+                self.assertEqual(b"def verify_mail(" in program, action in ("auth", "browser", "verify"))
                 self.assertEqual(b"def verify_browser(" in program, action in ("browser", "verify"))
                 self.assertEqual(b"chromium.launch(" in program, action in ("browser", "verify"))
 

@@ -69,6 +69,8 @@ def invoke(ssh, options, hashes):
     if action in (*suites, "auth", "verify", "serve"):
         for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
+    if action in ("auth", "browser", "verify", "serve"):
+        code += Path(__file__).with_name("mail_checks.py").read_text(encoding="utf-8") + "\n"
     if action == "serve":
         code += Path(__file__).with_name("serve_preview.py").read_text(encoding="utf-8") + "\n"
     if action in ("browser", "verify"):
@@ -89,7 +91,7 @@ def invoke(ssh, options, hashes):
 def serve_input(line, interactive):
     if not line:
         return b""
-    if interactive and line in ("7", "8"):
+    if interactive and line in ("7", "8", "c"):
         return line.encode()
     return None
 

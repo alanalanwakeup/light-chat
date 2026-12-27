@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 import http.client
 import json
 import os
+import re
 import secrets
 import socket
 import struct
@@ -72,11 +73,11 @@ def backend(bin_dir, db, name, config, ready, output, instance=None):
             raise RuntimeError(f"{name} 退出码 {proc.returncode}")
 
 
-def gateway(port, body):
+def gateway(port, body, path="/user_login"):
     client = http.client.HTTPConnection(HOST, port, timeout=12)
     try:
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
-        client.request("POST", "/user_login", data, {"Content-Type": "application/json"})
+        client.request("POST", path, data, {"Content-Type": "application/json"})
         response = client.getresponse()
         if response.status != 200:
             raise RuntimeError("HTTP 状态异常")
@@ -167,7 +168,13 @@ def verify_services(db, bin_dir, log, options):
             processes.append(proc)
 
         start("StatusServer", status + redis + node_list(nodes), b"StatusServer ready")
-        gate_config = status + mysql + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
+        gate_config = status + mysql + redis + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
+        if action in ("auth", "browser", "serve"):
+            inbox = stack.enter_context(mailbox(state))
+            verify = f"[VerifyServer]\nSocket={state}/verify.sock\n"
+            mail = f"[Mail]\nSocket={state}/mail.sock\nFrom=noreply@example.invalid\n"
+            start("VerifyServer", verify + redis + mail, b"VerifyServer ready")
+            gate_config += verify
         routes = nodes.copy()
         origin = f"http://{HOST}:{gate}"
         if action == "websocket":
@@ -184,7 +191,13 @@ def verify_services(db, bin_dir, log, options):
         if action in ("websocket", "browser", "cluster", "serve"):
             gate_config += f"[WebSocket]\nOrigin={origin}\n" + node_list(routes)
         start("GateServer", gate_config, b"Gate Server listen")
+        if action == "protocol":
+            probe_email = "sample@example.invalid"
+            check("未配置验证码服务时网关返回 1002，仍可正常登录",
+                  gateway(gate, {"email": probe_email}, "/get_varifycode")
+                  == {"email": probe_email, "error": 1002})
         if action == "auth":
+            verify_mail(db, gate, inbox, check)
             email = "seven@example.invalid"
             check("错误 JSON", gateway(gate, b"{") == {"error": 1001})
             check("拒绝错误口令", gateway(gate, {"email": email, "passwd": keys["user8"]}) == {"error": 1009})
@@ -209,7 +222,7 @@ def verify_services(db, bin_dir, log, options):
             return login
 
         if action == "serve":
-            serve_preview(db, gate, origin, preview, options["work"], processes)
+            serve_preview(db, gate, origin, preview, options["work"], processes, inbox.deliveries)
         elif action == "browser":
             verify_browser(db, gate, origin, preview, options["work"], check, sensitive,
                            options["check_idle"], two_nodes)
@@ -221,6 +234,13 @@ def verify_services(db, bin_dir, log, options):
             verify_websocket(db, gate, origin, probe, ticket, check, sensitive, options["check_idle"])
         else:
             verify_auth(db, connect, ticket, check, gate, marker, sensitive)
+    if action in ("auth", "browser", "serve"):
+        sensitive.extend(address for address, _ in inbox.deliveries)
+        diagnostics = b"".join(output)
+        check("服务输出不含验证码或邮件正文", b"code_" not in diagnostics
+              and "您的验证码为".encode() not in diagnostics
+              and all(not re.search(rb"(?<![0-9a-z])" + code.encode() + rb"(?![0-9a-z])", diagnostics)
+                      for _, code in inbox.deliveries))
     if two_nodes:
         check("两个节点退出后都已注销计数", db.redis("HLEN logincount") == ["0"])
     check("所有服务正常退出且输出无口令、令牌及正文",
