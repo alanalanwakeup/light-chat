@@ -1,4 +1,4 @@
-"""从本机同步源码、构建、运行 CTest 或查看某次运行的日志。"""
+"""从本机同步源码、构建、运行 CTest、Vitest 或查看某次运行的日志。"""
 
 import argparse
 from pathlib import Path
@@ -25,6 +25,8 @@ def parse_args(argv):
             command.add_argument("--check-idle", action="store_true",
                                  help="另等 62 秒，检查网关空闲后的首次握手")
 
+    web = commands.add_parser("web", help="同步并构建前端，运行 Vitest")
+    web.set_defaults(config="Web", fresh=True)
     logs = commands.add_parser("logs", help="读取最近一次或指定运行的日志")
     logs.add_argument("run_id", nargs="?", default="latest")
     logs.add_argument("--tail", type=int, default=80, help="显示末尾行数，默认 80")

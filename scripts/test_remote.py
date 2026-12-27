@@ -52,7 +52,43 @@ class TestReports(unittest.TestCase):
             self.result('<testcase status="run"/>', 8)
 
 
+class TestVitestReports(unittest.TestCase):
+    def result(self, code=0, **counts):
+        report = {
+            "numTotalTests": 1, "numPassedTests": 1, "numFailedTests": 0,
+            "numPendingTests": 0, "numTodoTests": 0, "success": True,
+            "testResults": [{"message": "private"}], **counts,
+        }
+        lines = []
+        result = runner.vitest_result(report, code, lines.append)
+        self.assertNotIn("private", "".join(lines))
+        return result
+
+    def test_complete_success_required(self):
+        self.assertEqual(self.result(), 0)
+        self.assertEqual(self.result(1), runner.TEST_FAILED)
+        self.assertEqual(self.result(success=False), runner.TEST_FAILED)
+        self.assertEqual(self.result(numFailedTestSuites=1), runner.TEST_FAILED)
+        self.assertEqual(self.result(numFailedTests=1, numPassedTests=0), runner.TEST_FAILED)
+
+    def test_empty_skipped_or_incomplete(self):
+        self.assertEqual(self.result(numTotalTests=0, numPassedTests=0), runner.NO_TESTS)
+        self.assertEqual(self.result(numPendingTests=1, numPassedTests=0), runner.INCOMPLETE)
+        self.assertEqual(self.result(numTodoTests=1, numPassedTests=0), runner.INCOMPLETE)
+        self.assertEqual(self.result(numPassedTests=0), runner.INCOMPLETE)
+        with self.assertRaises(ValueError):
+            self.result(numTotalTests=None)
+
+
 class TestClient(unittest.TestCase):
+    @patch("remote.invoke", return_value=5)
+    @patch("sync_source.run", return_value=(["ssh"], {"web/index.html": "hash"}))
+    def test_web_uses_fresh_build_and_propagates_status(self, sync, invoke):
+        self.assertEqual(remote.main(["web"]), 5)
+        sync.assert_called_once_with(dry_run=False)
+        invoke.assert_called_once_with(["ssh"], {"action": "web", "config": "Web", "fresh": True},
+                                       {"web/index.html": "hash"})
+
     @patch("remote.invoke", return_value=5)
     @patch("sync_source.run", return_value=(["ssh"], {"x": "hash"}))
     def test_integration_propagates_failure(self, sync, invoke):
@@ -72,7 +108,7 @@ class TestClient(unittest.TestCase):
 
     @patch("remote.subprocess.run", return_value=Mock(returncode=0))
     def test_only_integrations_send_storage_helpers(self, run):
-        for action in ("build", "test", "auth", "protocol", "websocket", "logs"):
+        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web"):
             with self.subTest(action=action):
                 remote.invoke(["ssh"], {"action": action}, {})
                 program = run.call_args.kwargs["input"]

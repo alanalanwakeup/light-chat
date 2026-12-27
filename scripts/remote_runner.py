@@ -2,8 +2,11 @@
 
 from collections import deque
 from datetime import datetime, timezone
+import json
 import os
+from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,22 +76,66 @@ def read_log(api, directory, run_id, tail):
         print("".join(deque(stream, maxlen=tail)), end="")
 
 
-def stage(name, command, log):
+def stage(name, command, log, *, cwd=None):
     log(f"开始 {name}")
     result = subprocess.run(["nice", "-n", "10", *command], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace")
+                            stderr=subprocess.STDOUT, text=True, errors="replace", cwd=cwd)
     # 只摘取编译位置、阶段和目标。避免把源代码、配置值或测试正文写进日志。
     for line in result.stdout.splitlines():
         if line.startswith("RegularExpression::compile()"):
             raise ValueError("CTest 用例筛选表达式无效")
         diagnostic = re.match(
-            r"(?:CMake Error (?:at|in) )?([A-Za-z0-9_./+-]+:\d+(?::\d+)?)(?=[: (])", line)
+            r"(?:CMake Error (?:at|in) )?([A-Za-z0-9_./+-]+(?::\d+(?::\d+)?|\(\d+,\d+\)))(?=[: (])", line)
         if diagnostic:
             log(f"诊断位置 {diagnostic[1]}")
         elif re.fullmatch(r"\[\s*\d+%\] Built target [\w.-]+", line):
             log(line)
     log(f"结束 {name}，退出码 {result.returncode}")
     return result.returncode
+
+
+def vitest_result(report, returncode, log):
+    counts = [report.get(name) for name in (
+        "numTotalTests", "numPassedTests", "numFailedTests", "numPendingTests", "numTodoTests")]
+    if any(type(n) is not int or n < 0 for n in counts):
+        raise ValueError("Vitest 报告缺少有效计数")
+    total, passed, failed, pending, todo = counts
+    log(f"Vitest 退出码 {returncode}，共 {total} 项，通过 {passed}，失败 {failed}，"
+        f"跳过 {pending}，待办 {todo}")
+    if failed or report.get("numFailedTestSuites"):
+        return TEST_FAILED
+    if not total:
+        return NO_TESTS
+    if pending or todo or passed != total:
+        return INCOMPLETE
+    return 0 if not returncode and report.get("success") is True else TEST_FAILED
+
+
+def check_web(root, out, hashes, log):
+    # 仅复制本次同步清单中的文件，避开未受管的 .env 和 npm 配置。
+    cache = root / "cache/npm"
+    if cache.resolve() != cache:
+        raise ValueError("npm 缓存目录不能是链接")
+    os.environ.update(npm_config_cache=str(cache), npm_config_update_notifier="false")
+    with tempfile.TemporaryDirectory(dir=root / "tmp", prefix="web-") as tmp:
+        work = Path(tmp)
+        for name in hashes:
+            if name.startswith("web/"):
+                dest = work / name.removeprefix("web/")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(root / "src" / name, dest)
+        install = ["npm", "ci", "--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund"]
+        if stage("npm ci", install, log, cwd=work):
+            return CONFIGURE_FAILED
+        if stage("TypeScript 和 Vite 构建", ["npm", "run", "build"], log, cwd=work):
+            return BUILD_FAILED
+        command = ["npm", "test", "--", "--reporter=json", "--outputFile=report.json"]
+        result = stage("Vitest", command, log, cwd=work)
+        report = json.loads((work / "report.json").read_bytes())
+        code = vitest_result(report, result, log)
+        if not code:
+            shutil.copytree(work / "dist", out / "dist")
+        return code
 
 
 def build_and_test(root, out, options, log):
@@ -120,7 +167,7 @@ def build_and_test(root, out, options, log):
             return test_result(stream.read(), code, log)
 
 
-def run_logged(root, logs, options):
+def run_logged(root, logs, options, hashes):
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     config = options["config"]
     out = root / "build" / ("remote-" + config.lower())
@@ -141,7 +188,10 @@ def run_logged(root, logs, options):
         log(f"构建目录 {out}")
         try:
             out.mkdir(parents=True, exist_ok=not options["fresh"])
-            code = build_and_test(root, out, options, log)
+            if options["action"] == "web":
+                code = check_web(root, out, hashes, log)
+            else:
+                code = build_and_test(root, out, options, log)
         except ET.ParseError:
             log("CTest 报告格式错误")
             code = 1
@@ -173,7 +223,7 @@ def remote_main(api, options, hashes):
             fcntl.flock(fd, fcntl.LOCK_EX)
             if api.sync(src, hashes, None, 0)["changed"]:
                 raise ValueError("同步后源码已变化，请重新运行")
-            return run_logged(root, logs, options)
+            return run_logged(root, logs, options, hashes)
         finally:
             os.close(fd)
     except (ValueError, OSError) as error:
