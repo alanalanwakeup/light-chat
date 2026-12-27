@@ -9,6 +9,8 @@ export interface Account {
   name: string
   publicName?: string
   portrait?: number
+  avatarUrl?: string
+  avatarPreview?: string
   sex?: 0 | 1 | 2
   handle?: string
   nextHandleDate?: string
@@ -95,13 +97,16 @@ export function normalizeHandle(value: string) {
 }
 
 export class HandleError extends Error {}
+export class AvatarAuthorizationError extends Error {}
 
 export type ProfileEdit =
-  | { name: string, sex?: never, handle?: never }
-  | { sex: 0 | 1 | 2, name?: never, handle?: never }
-  | { handle: string, name?: never, sex?: never }
+  | { name: string, sex?: never, handle?: never, avatar?: never }
+  | { sex: 0 | 1 | 2, name?: never, handle?: never, avatar?: never }
+  | { handle: string, name?: never, sex?: never, avatar?: never }
+  | { avatar: { url: string, png: string }, name?: never, handle?: never, sex?: never }
 
 export interface Session {
+  uploadAvatar?(png: string): Promise<string>
   updateProfile?(edit: ProfileEdit): Promise<void>
   applications?: {
     current(): ApplicationList

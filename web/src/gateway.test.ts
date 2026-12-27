@@ -1197,6 +1197,91 @@ describe('联系人资料', () => {
     })
 })
 
+describe('更换头像', () => {
+  const file_id = 'avatar_' + 'a'.repeat(32)
+  const url = 'media://avatar/' + file_id
+  const png = 'data:image/png;base64,iVBORw0KGgo='
+  const uploaded = { error: 0, file_id, media_url: url, file_name: 'avatar.png', file_size: 70 }
+  const avatar = { url, png }
+
+  it('上传携带本人的票据，1037 只发媒体地址，成功后保留预览和登录地址', async () => {
+    const session = await connect()
+    http.mockResolvedValueOnce(response(uploaded))
+    expect(await session.uploadAvatar!(png)).toBe(url)
+    expect(http.mock.calls[1][0]).toBe('/avatar/upload')
+    expect(http.mock.calls[1][1].redirect).toBe('error')
+    expect(JSON.parse(http.mock.calls[1][1].body)).toEqual({
+      uid: 7, token: ticket.token, file_id: '', file_name: 'avatar.png', data: png.split(',')[1],
+    })
+    const saving = session.updateProfile!({ avatar })
+    expect(socket.last()).toEqual({ id: 1037, body: { uid: 7, icon: url } })
+    expect(session.account.avatarUrl).toBeUndefined()
+    socket.reply(1038, { ...login, sex: 0, icon: url })
+    await saving
+    expect(session.account).toMatchObject({ avatarUrl: url, avatarPreview: png })
+    const edit = session.updateProfile!({ sex: 2 })
+    socket.reply(1038, { ...login, sex: 2, icon: url })
+    await edit
+    expect(session.account.avatarPreview).toBe(png)
+    session.close()
+    const again = await connect({ ...login, icon: url })
+    expect(again.account.avatarUrl).toBe(url)
+    expect(again.account.avatarPreview).toBeUndefined()
+    again.close()
+  })
+
+  it('同账号重连时只复用与登录头像地址匹配的预览', async () => {
+    const { session } = await ready()
+    const saving = session.updateProfile!({ avatar })
+    socket.reply(1038, { ...login, sex: 0, icon: url })
+    await saving
+    for (const icon of [url, url.replace(/a{32}$/, 'b'.repeat(32))]) {
+      socket.onclose!()
+      await vi.advanceTimersByTimeAsync(1000)
+      socket.open()
+      socket.reply(1006, { ...login, icon })
+      await flush()
+      socket.reply(1026, page)
+      await flush()
+      expect(session.account.avatarUrl).toBe(icon)
+      expect(session.account.avatarPreview).toBe(icon === url ? png : undefined)
+    }
+    session.close()
+  })
+
+  it('拒绝非 PNG、错误地址、编号不符或上传失败，不发资料更新', async () => {
+    const session = await connect()
+    await expect(session.uploadAvatar!('data:image/jpeg;base64,AA==')).rejects.toThrow()
+    await expect(session.updateProfile!({ avatar: { png, url: 'other' } })).rejects.toThrow()
+    expect(http).toHaveBeenCalledTimes(1)
+    for (const extra of [{ error: 4 }, { file_id: 'other' }, { media_url: '' },
+      { media_url: 'https://example.invalid/avatar' }, { file_size: 0 }]) {
+      http.mockResolvedValueOnce(response({ ...uploaded, ...extra }))
+      await expect(session.uploadAvatar!(png)).rejects.toThrow()
+    }
+    expect(socket.last().id).toBe(1005)
+    session.close()
+  })
+
+  it('资料保存失败、地址或身份不符时保留原图，断线后取消上传', async () => {
+    const session = await connect({ ...login, icon: ':/res/head_2.jpg' })
+    const original = session.account
+    for (const extra of [{ error: 1014 }, { uid: 8 }, { icon: url + '0' }, { icon: undefined }]) {
+      const saving = session.updateProfile!({ avatar })
+      socket.reply(1038, { ...login, sex: 0, icon: url, ...extra })
+      await expect(saving).rejects.toThrow()
+      expect(session.account).toBe(original)
+    }
+    http.mockResolvedValueOnce(response(uploaded))
+    const pending = session.uploadAvatar!(png)
+    socket.onclose!()
+    await expect(pending).rejects.toThrow()
+    expect(http.mock.calls[1][1].signal.aborted).toBe(true)
+    await expect(session.uploadAvatar!(png)).rejects.toThrow()
+    session.close()
+  })
+})
+
 describe('编辑本人资料', () => {
   const saved = { error: 0, uid: 7, name: '晨光 🌙', sex: 1, lightchat_id: 'demoseven' }
 

@@ -1,5 +1,5 @@
 import {
-  friendTextProblem, HandleError, normalizeHandle, profileNameProblem, accountProblem, validCodeEmail,
+  friendTextProblem, HandleError, AvatarAuthorizationError, normalizeHandle, profileNameProblem, accountProblem, validCodeEmail,
   type ProfileEdit, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session,
 } from './client'
 import { Applications } from './applications'
@@ -72,15 +72,30 @@ function nextHandleDate(data: Body) {
   if (Number.isFinite(value.getTime()) && value.toISOString().startsWith(date)) return date
 }
 
-function ownProfile(data: Body): Account {
-  return { ...profile(data), sex: data.sex === 1 || data.sex === 2 ? data.sex : 0,
-    nextHandleDate: nextHandleDate(data) }
+function avatarUrl(value: unknown): value is string {
+  return typeof value === 'string' && /^media:\/\/avatar\/avatar_[0-9a-f]{32}$/.test(value)
 }
 
-function identity(login: Body, uid: number) {
+const pngPrefix = 'data:image/png;base64,'
+function validPng(value: string) {
+  return value.startsWith(pngPrefix + 'iVBORw0KGgo') &&
+    value.length - pngPrefix.length <= 4 * Math.ceil(2 * 1024 * 1024 / 3)
+}
+
+function ownProfile(data: Body, previous?: Account): Account {
+  const account: Account = { ...profile(data), sex: data.sex === 1 || data.sex === 2 ? data.sex : 0,
+    nextHandleDate: nextHandleDate(data) }
+  if (avatarUrl(data.icon)) {
+    account.avatarUrl = data.icon
+    if (previous?.avatarUrl === data.icon) account.avatarPreview = previous.avatarPreview
+  }
+  return account
+}
+
+function identity(login: Body, uid: number, previous?: Account) {
   if (login.error !== 0 || login.uid !== uid) throw new Error()
   return {
-    account: ownProfile(login),
+    account: ownProfile(login, previous),
     contacts: rows(login.friend_list).map(friend => profile(friend, true)),
   }
 }
@@ -210,7 +225,7 @@ class OnlineSession implements Session {
       const login = await channel.request(1005, { uid: this.uid, token: this.ticket })
       if (channel.closed.aborted) return
       if (login.error === 1002) return channel.close() // 节点暂时无法完成登录。
-      const info = identity(login, this.uid)
+      const info = identity(login, this.uid, this.account)
       this.start(channel, login)
       const items = await loadThreads(channel, this.uid, info.contacts)
       if (channel.closed.aborted) return
@@ -359,11 +374,25 @@ class OnlineSession implements Session {
     for (const listener of this.noticeListeners) listener()
   }
 
+  async uploadAvatar(png: string) {
+    const channel = this.channel
+    if (!this.connected || !validPng(png)) throw new Error()
+    const result = await post('/avatar/upload', {
+      uid: this.uid, token: this.ticket, file_id: '', file_name: 'avatar.png', data: png.slice(pngPrefix.length),
+    }, channel.closed)
+    if (result.error !== 0 || !avatarUrl(result.media_url) || result.media_url !== 'media://avatar/' + result.file_id ||
+        result.file_name !== 'avatar.png' || positive(result.file_size) > 2 * 1024 * 1024) throw new Error()
+    return result.media_url
+  }
+
   async updateProfile(edit: ProfileEdit) {
     const channel = this.channel
     if (!this.connected || channel.closed.aborted || this.saving.has(this.uid)) throw new Error()
     let change: ProfileEdit
-    if (typeof edit.handle === 'string') {
+    if (edit.avatar) {
+      if (!avatarUrl(edit.avatar.url) || !validPng(edit.avatar.png) || Object.keys(edit).length !== 1) throw new Error()
+      change = { avatar: edit.avatar }
+    } else if (typeof edit.handle === 'string') {
       const handle = normalizeHandle(edit.handle)
       if (!handle || edit.sex !== undefined || edit.name !== undefined) throw new Error()
       change = { handle }
@@ -374,9 +403,11 @@ class OnlineSession implements Session {
       if (edit.sex !== 0 && edit.sex !== 1 && edit.sex !== 2) throw new Error()
       change = { sex: edit.sex }
     }
-    const fields = change.handle ? { lightchat_id: change.handle } : change
+    const fields = change.avatar ? { icon: change.avatar.url } :
+      change.handle ? { lightchat_id: change.handle } : change
     const save = channel.request(1037, { uid: this.uid, ...fields }).then(result => {
       if (channel.closed.aborted || (result.uid !== undefined && result.uid !== this.uid)) throw new Error()
+      if (change.avatar && result.error === 1011) throw new AvatarAuthorizationError()
       if (change.handle && result.error === 1016) throw new HandleError('LightChat ID 已被占用')
       if (change.handle && result.error === 1015) {
         const date = nextHandleDate(result)
@@ -390,7 +421,11 @@ class OnlineSession implements Session {
           result.lightchat_id !== (change.handle ?? this.account.handle) || typeof result.name !== 'string' ||
           result.name.trim() !== (change.name ?? this.account.name) ||
           result.sex !== (change.sex ?? this.account.sex)) throw new Error()
-      const updated = ownProfile(result)
+      const updated = ownProfile(result, this.account)
+      if (change.avatar) {
+        if (updated.avatarUrl !== change.avatar.url) throw new Error()
+        updated.avatarPreview = change.avatar.png
+      }
       if (updated.handle !== this.account.handle && !updated.nextHandleDate) throw new Error()
       this.account = updated
       for (const listener of this.listeners) listener()
