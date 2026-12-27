@@ -11,6 +11,7 @@ const server = await preview({
   preview: { host: '127.0.0.1', port: input.port, strictPort: true },
 })
 const sockets = new Map()
+const newRemark = '同桌 🌙'
 const beforeDisconnect = input.messages.slice(0, -2)
 let leftBeats = 0
 let rightBeats = 0
@@ -52,6 +53,31 @@ async function home(page, name, remark) {
   assert(await button(page, '发送消息').isDisabled())
 }
 
+async function verifyProfile(page, title, name, handle, sex) {
+  const identity = page.locator('.identity')
+  await visible(identity.getByRole('heading', { name: title, exact: true }))
+  await page.getByText('正在核对好友关系…').waitFor({ state: 'hidden' })
+  assert(await button(page, '发消息').isEnabled())
+  await visible(identity.getByText('性别' + sex, { exact: true }))
+  assert.deepEqual(await identity.locator('dt, dd').allTextContents(), ['名字', name, 'LightChat ID', handle])
+  assert(await page.locator('.details').evaluate(el => el.scrollWidth <= el.clientWidth))
+}
+
+async function openRemark(page, current) {
+  const more = button(page, '更多操作')
+  await visible(more)
+  assert(await more.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+  await more.click()
+  await click(page, '修改备注')
+  const dialog = page.getByRole('dialog', { name: '修改备注' })
+  const input = dialog.getByRole('textbox', { name: '备注' })
+  await visible(input)
+  assert.equal(await input.inputValue(), current)
+  assert(await input.evaluate(el => document.activeElement === el))
+  assert(await dialog.evaluate(el => el.matches(':modal') && el.scrollWidth <= el.clientWidth))
+  return input
+}
+
 async function signedOut(page, name, remark) {
   await visible(button(page, '登录'))
   assert.equal(await page.locator('.inbox').count(), 0)
@@ -63,6 +89,7 @@ async function signedOut(page, name, remark) {
 async function send(page, text, enter = false) {
   const draft = page.getByLabel('消息草稿')
   await draft.fill(text)
+  await page.getByText('正在核对好友关系…').waitFor({ state: 'hidden' })
   if (enter) await draft.press('Enter')
   else await click(page, '发送消息')
   assert.equal(await draft.inputValue(), '')
@@ -78,7 +105,7 @@ async function verifyMessages(left, right) {
   await visible(log(left).getByText('发送中…'))
   await visible(bubble(right, first))
   assert.equal(await sent(left).count(), 0)
-  step(7)
+  step(8)
 
   await button(left, '重试').waitFor({ state: 'visible', timeout: 20000 })
   await visible(log(left).getByText('确认超时'))
@@ -86,7 +113,7 @@ async function verifyMessages(left, right) {
   await visible(sent(left))
   await visible(bubble(left, first))
   assert.equal(await button(left, '重试').count(), 0)
-  step(8)
+  step(9)
 
   // 两端再各发一条，确保在最后一次检查前已经处理过重试推送和两次确认。
   await send(right, reply)
@@ -102,7 +129,7 @@ async function verifyMessages(left, right) {
   }
   await click(right, '返回会话列表')
   await visible(button(right, /乙/))
-  step(9)
+  step(10)
 }
 
 async function verifyHistory(left, right) {
@@ -110,7 +137,7 @@ async function verifyHistory(left, right) {
   for (const text of beforeDisconnect.slice(3)) await send(left, text)
   await visible(left.getByRole('log').getByText('已发送', { exact: true }).nth(beforeDisconnect.length - 2))
   await visible(right.getByLabel('10 条未读'))
-  step(11)
+  step(12)
 
   await right.reload()
   await login(right, 'eight', input.eight)
@@ -120,7 +147,7 @@ async function verifyHistory(left, right) {
   await visible(log.getByText(beforeDisconnect.at(-1), { exact: true }))
   assert.deepEqual(await log.locator('p').allTextContents(), beforeDisconnect)
   await right.locator('.thread .unread').waitFor({ state: 'detached' })
-  step(12)
+  step(13)
 
   await click(right, '返回会话列表')
   await visible(button(right, /乙/))
@@ -140,7 +167,7 @@ async function verifyHeartbeat() {
   }
   for (let i = 0; i < 250 && !leftBeats; i++) await delay(100)
   assert(leftBeats > 0)
-  step(14)
+  step(15)
 }
 
 async function verifyReconnect(left, right, pages, cursors, pushes) {
@@ -159,7 +186,7 @@ async function verifyReconnect(left, right, pages, cursors, pushes) {
   await send(left, offline)
   const sent = left.getByRole('log').getByText('已发送', { exact: true })
   await visible(sent.nth(beforeDisconnect.length - 1))
-  step(15)
+  step(16)
 
   await right.context().setOffline(false)
   const log = right.getByRole('log')
@@ -170,7 +197,7 @@ async function verifyReconnect(left, right, pages, cursors, pushes) {
   assert.equal(cursors.at(-1), last)
   assert.equal(pages.at(-1).size, 1)
   await right.locator('.thread .unread').waitFor({ state: 'detached' })
-  step(16)
+  step(17)
   await click(right, '发送消息')
   await visible(log.getByText('已发送', { exact: true }).nth(1))
   await visible(left.getByRole('log').getByText(reply, { exact: true }))
@@ -179,7 +206,62 @@ async function verifyReconnect(left, right, pages, cursors, pushes) {
     await page.locator('.thread .unread').waitFor({ state: 'detached' })
   }
   await click(right, '返回会话列表')
-  step(17)
+  step(18)
+}
+
+async function verifyFirstChat(left, right) {
+  await signedOut(right, '八号', '乙')
+  for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
+  assert.equal(sockets.size, 0)
+  await login(right, 'seven', input.seven)
+  await home(right, '七号', newRemark)
+  await visible(button(right, /同桌 🌙/))
+  step(23)
+  const draft = right.getByLabel('消息草稿')
+  await draft.fill('旧会话草稿')
+  await login(left, 'ten', input.ten)
+  await visible(left.getByText('暂无会话', { exact: true }))
+  verifyRoutes()
+  await click(left, '联系人')
+  await click(left, /八号.*@demoeight/)
+  await visible(left.getByText('好友关系已失效，无法发送消息'))
+  assert(await button(left, '发消息').isDisabled())
+  assert.equal(await button(left, '更多操作').count(), 0)
+  step(24)
+
+  for (let i = 0; i < 2; i++) {
+    if (i) await click(left, '联系人')
+    await click(left, /七号.*@demoseven/)
+    await click(left, '发消息')
+    await visible(left.getByRole('region', { name: '与七号的对话' }))
+    assert.equal(await left.locator('.thread').count(), 1)
+  }
+  step(25)
+
+  const [first, reply] = input.firstMessages
+  await send(left, first, true)
+  await visible(right.getByLabel('1 条未读', { exact: true }))
+  assert.equal(await right.locator('.thread').count(), 2)
+  assert.equal(await draft.inputValue(), '旧会话草稿')
+  await visible(right.getByRole('region', { name: '与' + newRemark + '的对话' }))
+  await visible(button(right, /Ten/).getByText(first, { exact: true }))
+  step(26)
+
+  await click(right, /Ten/)
+  await visible(right.getByRole('log').getByText(first, { exact: true }))
+  await right.locator('.unread').waitFor({ state: 'detached' })
+  assert.equal(await draft.inputValue(), '')
+  await send(right, reply)
+  await visible(left.getByRole('log').getByText(reply, { exact: true }))
+  await visible(right.getByRole('log').getByText('已发送', { exact: true }))
+  for (const page of [left, right]) {
+    await page.locator('.unread').waitFor({ state: 'detached' })
+    assert.deepEqual(await page.getByRole('log').locator('p').allTextContents(), input.firstMessages)
+  }
+  await click(right, /同桌 🌙/)
+  assert.equal(await draft.inputValue(), '旧会话草稿')
+  verifyRoutes()
+  step(27)
 }
 
 async function check(browser) {
@@ -249,18 +331,49 @@ async function check(browser) {
   await visible(button(right, /乙.*@demoseven/))
   assert.equal(await left.locator('.thread').count(), 2)
   assert.equal(await right.locator('.thread').count(), 1)
+  await click(left, /甲.*@demoeight/)
+  await verifyProfile(left, '甲', '八号', 'demoeight', '女')
+  await verifyProfile(right, '乙', '七号', 'demoseven', '男')
   await shot(right, 'contacts')
   step(3)
   await click(left, /Ten/)
-  await visible(left.getByText('尚未建立会话'))
+  await verifyProfile(left, 'Ten', 'Ten', 'demoten', '未知')
+  await openRemark(left, '')
+  await click(left, '取消')
   step(4)
+
+  await left.getByLabel('搜索联系人').fill('甲')
   await click(left, /甲.*@demoeight/)
-  await click(left, '发消息')
-  await home(left, '七号', '甲')
+  const remark = await openRemark(left, '甲')
+  await shot(left, 'remark')
+  await remark.fill('　 ')
+  await click(left, '确定')
+  await visible(left.getByText('备注不能为空'))
+  await remark.fill('好'.repeat(85) + 'a')
+  await click(left, '确定')
+  await visible(left.getByText('备注不能超过 255 字节'))
+  await remark.fill('　' + newRemark + ' ')
+  await remark.press('Enter')
+  await verifyProfile(left, newRemark, '八号', 'demoeight', '女')
+  await visible(button(left, /同桌 🌙.*@demoeight/))
+  assert.equal(await left.getByLabel('搜索联系人').inputValue(), '')
+  await verifyProfile(right, '乙', '七号', 'demoseven', '男')
   step(5)
+  await click(left, '发消息')
+  await home(left, '七号', newRemark)
+  await visible(button(left, /同桌 🌙/))
+  step(6)
 
   await right.setViewportSize({ width: 390, height: 844 })
   await click(right, /乙.*@demoseven/)
+  await verifyProfile(right, '乙', '七号', 'demoseven', '男')
+  await shot(right, 'mobile-contacts')
+  const cancel = await openRemark(right, '乙')
+  await cancel.fill('不保存')
+  await shot(right, 'mobile-remark')
+  await cancel.press('Escape')
+  await right.getByRole('dialog').waitFor({ state: 'hidden' })
+  await verifyProfile(right, '乙', '七号', 'demoseven', '男')
   await click(right, '返回联系人列表')
   await click(right, /乙.*@demoseven/)
   await click(right, '发消息')
@@ -276,7 +389,7 @@ async function check(browser) {
   await click(right, '返回会话列表')
   await visible(right.getByLabel('搜索会话'))
   assert.equal(await right.locator('.thread').getByText(/草稿/).count(), 0)
-  step(6)
+  step(7)
 
   await verifyMessages(left, right)
   assert.equal(confirmations, 3)
@@ -285,25 +398,25 @@ async function check(browser) {
   assert.notEqual(pushes[0], pushes[2])
   assert.equal(cursors.at(-1), pushes[0])
   assert.equal(pages.at(-1).last, pushes[2])
-  step(10)
+  step(11)
   await verifyHistory(left, right)
   verifyRoutes()
   assert.deepEqual(pages.slice(-2).map(page => page.size), [10, 3])
   assert.deepEqual(cursors.slice(-2), [0, pages.at(-2).last])
-  step(13)
+  step(14)
   await verifyHeartbeat()
   await verifyReconnect(left, right, pages, cursors, pushes)
   verifyRoutes()
   if (input.twoNodes) console.log('NODES OK')
-  await left.getByLabel('搜索会话').fill('甲')
+  await left.getByLabel('搜索会话').fill(newRemark)
   await left.getByLabel('消息草稿').fill('临时草稿')
   await click(left, '账号设置')
   await click(left, '退出登录')
-  await signedOut(left, '七号', '甲')
+  await signedOut(left, '七号', newRemark)
   await login(left, 'seven', input.eight)
   await visible(left.getByRole('alert'))
-  await signedOut(left, '七号', '甲')
-  step(18)
+  await signedOut(left, '七号', newRemark)
+  step(19)
 
   await right.context().setOffline(true)
   for (const socket of sockets.keys()) socket.destroy()
@@ -312,13 +425,13 @@ async function check(browser) {
   await click(right, '退出登录')
   await right.context().setOffline(false)
   await signedOut(right, '八号', '乙')
-  step(19)
+  step(20)
   await login(left, 'eight', input.eight)
   await home(left, '八号', '乙')
   await visible(left.getByRole('log').getByText(input.messages.at(-1), { exact: true }))
   assert.deepEqual(await left.getByRole('log').locator('p').allTextContents(), input.messages)
   assert.equal(await left.locator('.unread').count(), 0)
-  step(20)
+  step(21)
 
   // 只剩左侧八号在线。双节点时右侧再次登录八号应优先分配到另一节点。
   assert.equal(sockets.size, 1)
@@ -336,9 +449,10 @@ async function check(browser) {
   assert.equal(original !== replacement, input.twoNodes)
   await click(right, '账号设置')
   await click(right, '退出登录')
-  step(21)
-  assert.equal(errors, 0)
   step(22)
+  await verifyFirstChat(left, right)
+  assert.equal(errors, 0)
+  step(28)
 }
 
 let browser

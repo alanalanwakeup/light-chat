@@ -7,10 +7,11 @@ import time
 BROWSER_STEPS = [
     "两个独立浏览器上下文打开首页",
     "真实登录及双向好友备注",
-    "双方联系人和当前用户身份",
-    "无会话好友及备注为空时的名称",
-    "从联系人资料进入对应私聊",
-    "窄屏返回列表及布局",
+    "资料页区分双方备注与公开名字，显示性别和 LightChat ID",
+    "无会话好友的空备注回退与未知性别",
+    "拒绝空白和超长备注，修改后联系人与资料同步且对方不变",
+    "从资料进入私聊时标题和列表使用新备注",
+    "窄屏按 Esc 取消备注编辑、返回列表及布局",
     "暂扣首个 ACK 时对方已收到文本",
     "确认超时后原地重试和迟到确认",
     "双向收发后双方各显示三条消息且无重复",
@@ -26,6 +27,11 @@ BROWSER_STEPS = [
     "重连期间退出清空旧账号信息",
     "切换账号后清空草稿与搜索",
     "重复登录后旧浏览器收到 1021 并返回登录页，新浏览器恢复完整历史",
+    "七号重新登录后仍能看到自己修改的备注",
+    "十号与七号没有会话，单向好友无法发起私聊或修改备注",
+    "十号从联系人发起首次私聊，重新打开复用同一会话",
+    "七号在线收到首条消息，保留原会话及草稿，新会话未读为一",
+    "首次私聊的双方能互相回复，历史和推送合并后无重复",
     "浏览器无页面异常",
 ]
 
@@ -44,9 +50,17 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     messages = [marker + suffix for suffix in ("合成文本🌙", "回复\n第二行", "再次发送")]
     messages.extend(f"{marker}分页文本{index}" for index in range(10))
     messages.extend([marker + "离线文本", marker + "重连回复"])
+    first_messages = [marker + "首次来信", marker + "首次回复"]
+    # 只改本轮临时库，十号和七号互为好友，十号单方保留八号。
+    db.sql("""
+        INSERT INTO friend (self_id,friend_id) VALUES (10,8);
+        UPDATE user SET sex=1 WHERE uid=7;
+        UPDATE user SET sex=2 WHERE uid=8;
+    """, "lightchat")
     payload = {
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
-        "seven": db.keys["user7"], "eight": db.keys["user8"],
+        "seven": db.keys["user7"], "eight": db.keys["user8"], "ten": db.keys["user10"],
+        "firstMessages": first_messages,
         "messages": messages, "idle": check_idle, "twoNodes": two_nodes,
     }
     # 不把凭证放在命令行、测试报告或 Playwright 的错误详情里。
@@ -75,11 +89,25 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
             AND m.message_id > rs.last_read_message_id
         WHERE rs.thread_id=9 GROUP BY rs.user_id ORDER BY rs.user_id
     """, "lightchat", "lightchat_app") == ["7\t0", "8\t0"])
-    sensitive.extend(value for value in db.redis("GET utoken_7\nGET utoken_8") if value)
+    check("只有修改者的备注改变，取消编辑不写库", db.sql("""
+        SELECT self_id,friend_id,remark FROM friend
+        WHERE (self_id,friend_id) IN ((7,8),(8,7)) ORDER BY self_id
+    """, "lightchat", "lightchat_app") == ["7\t8\t同桌 🌙", "8\t7\t乙"])
+    check("新增且仅新增七号和十号的一条私聊", db.sql("""
+        SELECT user1_id, user2_id FROM private_chat ORDER BY thread_id
+    """, "lightchat", "lightchat_app") == ["7\t8", "7\t10"])
+    check("新会话的首条消息与回复各入库一次", db.sql("""
+        SELECT m.sender_id, m.recv_id, HEX(m.content)
+        FROM chat_message m JOIN private_chat p ON p.thread_id=m.thread_id
+        WHERE p.user1_id=7 AND p.user2_id=10 ORDER BY m.message_id
+    """, "lightchat", "lightchat_app") == [
+        pair + text.encode().hex().upper()
+        for pair, text in zip(["10\t7\t", "7\t10\t"], first_messages, strict=True)])
+    sensitive.extend(value for value in db.redis("GET utoken_7\nGET utoken_8\nGET utoken_10") if value)
     deadline = time.monotonic() + 8
-    while db.redis("EXISTS usession_7 usession_8 uip_7 uip_8") != ["0"]:
+    while db.redis("EXISTS usession_7 usession_8 usession_10 uip_7 uip_8 uip_10") != ["0"]:
         if time.monotonic() >= deadline:
             raise RuntimeError("浏览器结束后旧会话未清理")
         time.sleep(0.05)
-    check("浏览器退出后两条会话已清理", True)
+    check("浏览器退出后三个账号的会话已清理", True)
     print(f"界面截图 {screenshots}", flush=True)
