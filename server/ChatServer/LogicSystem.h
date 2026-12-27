@@ -28,6 +28,7 @@ private:
 	void DealMsg();
 	void RegisterCallBacks();
 	void LoginHandler(shared_ptr<CSession> session, int uid, const Json::Value& root);
+	void ApproveFriend(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void ApplyFriend(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void SearchUser(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void DealChatTextMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root);

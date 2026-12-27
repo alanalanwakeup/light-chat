@@ -31,13 +31,13 @@ TEST(WebProtocol, RejectsInvalidEnvelopes) {
 
 TEST(WebProtocol, RejectsInvalidOrWrongDirectionIdsBeforeConversion) {
     for (auto id : {"null", "false", R"("1005")", "1005.0", "1e3", "-1", "0", "1006",
-                    "1011", "1019", "1031", "31999", "32001", "66541", "4294968301"}) {
+                    "1011", "1014", "1015", "1019", "1031", "31999", "32001", "66541", "4294968301"}) {
         EXPECT_FALSE(ToTcp(std::string("{\"id\":") + id + ",\"body\":{}}"));
     }
 }
 
 TEST(WebProtocol, AcceptsRegisteredRequestsAndTheirReplies) {
-    for (int id : {1005, 1007, 1009, 1017, 1023, 1025, 1027, 1029, 1039, 1041, 1045, 1047}) {
+    for (int id : {1005, 1007, 1009, 1013, 1017, 1023, 1025, 1027, 1029, 1039, 1041, 1045, 1047}) {
         EXPECT_TRUE(ToTcp("{\"id\":" + std::to_string(id) + ",\"body\":{}}"));
         EXPECT_TRUE(ToWeb(id + 1, "{}"));
     }

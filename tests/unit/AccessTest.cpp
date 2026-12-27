@@ -21,6 +21,20 @@ ErrorCodes Check(int uid, short message, const std::string& data) {
     return Authorize(uid, message, root, PrivatePeer);
 }
 
+TEST(Access, ApprovalUsesBoundRecipientAndOnlyTheirOwnRemark) {
+    const auto* body = R"({"fromuid":8,"touid":10,"remark":"球友"})";
+    EXPECT_EQ(Success, Check(8, 1013, body));
+    EXPECT_EQ(UidInvalid, Check(0, 1013, body));
+    EXPECT_EQ(UidInvalid, Check(10, 1013, body));
+    EXPECT_EQ(UidInvalid, Check(8, 1013, R"({"uid":8,"touid":10,"remark":"a"})"));
+    EXPECT_EQ(UidInvalid, Check(8, 1013, R"({"fromuid":8,"touid":8,"remark":"a"})"));
+    EXPECT_EQ(UidInvalid, Check(8, 1013, R"({"fromuid":8,"touid":"10","remark":"a"})"));
+    EXPECT_EQ(Error_Json, Check(8, 1013, R"({"fromuid":8,"touid":10})"));
+    EXPECT_EQ(Error_Json, Check(8, 1013, R"({"fromuid":8,"touid":10,"remark":0})"));
+    EXPECT_EQ(Error_Json, Check(8, 1013,
+              R"({"fromuid":8,"touid":10,"remark":"a","request_remark":"b"})"));
+}
+
 TEST(Access, ApplicationPageRequiresBoundAccountAndDecimalCursor) {
     const auto* request = R"({"uid":10,"apply_cursor":"9007199254740993"})";
     EXPECT_EQ(Success, Check(10, 1047, request));

@@ -63,4 +63,68 @@ TEST(HistoryPage, RejectsSingleOversizedRowOrDatabaseFailure) {
     EXPECT_EQ(LOAD_CHAT_FAILED, History(nullptr)["error"].asInt());
 }
 
+TEST(FriendApproval, OrdersInitialMessagesAndPreservesWireFormat) {
+    FriendApproval result;
+    result.peer.uid = 10;
+    result.peer.remark = "球友";
+    result.thread_id = 12;
+    result.last_read_message_id = 40;
+    result.SetMessages(8, "你好 🌙", "2000-01-01 00:00:00");
+    ASSERT_EQ(2u, result.messages.size());
+    EXPECT_EQ(8, result.messages[0].recv_id);
+    EXPECT_EQ(10, result.messages[1].recv_id);
+    result.messages[0].message_id = 41;
+    result.messages[1].message_id = 42;
+    Json::Value body;
+    std::istringstream(lightchat::EncodeApproval(result)) >> body;
+    EXPECT_EQ(12, body["thread_id"].asInt());
+    EXPECT_EQ(40, body["last_read_message_id"].asInt());
+    EXPECT_EQ("球友", body["remark"].asString());
+    const auto& rows = body["chat_datas"];
+    ASSERT_EQ(2u, rows.size());
+    EXPECT_EQ(10, rows[0]["sender"].asInt());
+    EXPECT_EQ("你好 🌙", rows[0]["msg_content"].asString());
+    EXPECT_EQ(8, rows[1]["sender"].asInt());
+    EXPECT_EQ("We are friends now!", rows[1]["msg_content"].asString());
+    for (int i = 0; i < 2; ++i) {
+        EXPECT_EQ(41 + i, rows[i]["msg_id"].asInt());
+        EXPECT_EQ(12, rows[i]["thread_id"].asInt());
+        EXPECT_EQ("2000-01-01 00:00:00", rows[i]["chat_time"].asString());
+        EXPECT_EQ(2, rows[i]["status"].asInt());
+        EXPECT_EQ(Json::Value(""), rows[i]["unique_id"]);
+    }
+}
+
+TEST(FriendApproval, EmptyLegacyApplicationOnlyAddsConfirmation) {
+    FriendApproval result;
+    result.peer.uid = 8;
+    result.thread_id = 12;
+    result.SetMessages(10, "", "2000-01-01 00:00:00");
+    ASSERT_EQ(1u, result.messages.size());
+    EXPECT_EQ(10, result.messages[0].sender_id);
+    EXPECT_EQ(8, result.messages[0].recv_id);
+    EXPECT_EQ("We are friends now!", result.messages[0].content);
+    EXPECT_TRUE(result.messages[0].unique_id.empty());
+}
+
+TEST(FriendApproval, OversizedLegacyFieldsNeverLoseThreadOrSendPartialMessages) {
+    FriendApproval result;
+    result.peer.uid = 10;
+    result.peer.icon.assign(32001, 'a');
+    result.thread_id = 12;
+    result.SetMessages(8, "申请", "2000-01-01 00:00:00");
+    for (bool oversized : {false, true}) {
+        if (oversized) result.messages[0].content.assign(16000, '"');
+        const auto bytes = lightchat::EncodeApproval(result);
+        EXPECT_LE(bytes.size(), lightchat::frame::kMaxBodySize);
+        Json::Value body;
+        std::istringstream(bytes) >> body;
+        EXPECT_EQ(12, body["thread_id"].asInt());
+        EXPECT_EQ(Json::Value(""), body["icon"]);
+        EXPECT_FALSE(body.isMember("last_read_message_id"));
+        if (oversized) EXPECT_FALSE(body.isMember("chat_datas"));
+        else EXPECT_EQ(2u, body["chat_datas"].size());
+    }
+}
+
 }  // namespace

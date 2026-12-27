@@ -95,6 +95,9 @@ void LogicSystem::RegisterCallBacks() {
 	_fun_callbacks[ID_ADD_FRIEND_REQ] = std::bind(&LogicSystem::ApplyFriend, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
+	_fun_callbacks[ID_AUTH_FRIEND_REQ] = std::bind(&LogicSystem::ApproveFriend, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+
 	_fun_callbacks[ID_TEXT_CHAT_MSG_REQ] = std::bind(&LogicSystem::DealChatTextMsg, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
@@ -511,6 +514,20 @@ void LogicSystem::ApplyFriend(std::shared_ptr<CSession> session, int uid, const 
 	} else {
 		ChatGrpcClient::GetInstance()->NotifyAddFriend(node, uid, target);
 	}
+}
+
+void LogicSystem::ApproveFriend(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	const auto remark = lightchat::FriendText(root["remark"].asString());
+	FriendApproval result;
+	const auto error = remark.empty() ? UidInvalid :
+		MysqlMgr::GetInstance()->ApproveFriend(uid, root["touid"].asInt(), remark, result);
+	if (error == Success) {
+		session->Send(lightchat::EncodeApproval(result), ID_AUTH_FRIEND_RSP);
+		return;
+	}
+	Json::Value response;
+	response["error"] = error;
+	session->Send(response.toStyledString(), ID_AUTH_FRIEND_RSP);
 }
 
 void LogicSystem::UpdateFriendRemark(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {

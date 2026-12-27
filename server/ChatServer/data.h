@@ -62,6 +62,21 @@ struct ChatMessage {
 	int status;
 };
 
+struct FriendApproval {
+    UserInfo peer;
+    int thread_id = 0;
+    int last_read_message_id = 0;
+    std::vector<ChatMessage> messages;
+
+    void SetMessages(int recipient, const std::string& description, const std::string& timestamp) {
+        messages.clear();
+        if (!description.empty()) {
+            messages.push_back({0, thread_id, peer.uid, recipient, "", description, timestamp, 2});
+        }
+        messages.push_back({0, thread_id, recipient, peer.uid, "", "We are friends now!", timestamp, 2});
+    }
+};
+
 // 查询结果结构，增加next_cursor字段
 struct PageResult {
 	std::vector<ChatMessage> messages;

@@ -96,13 +96,16 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
     for (auto key : {"uid", "fromuid"}) {
         if (body.isMember(key) && (!integer(key) || body[key].asInt() != uid)) return denied;
     }
-    const char* actor = message == ID_TEXT_CHAT_MSG_REQ || message == ID_HEART_BEAT_REQ
+    const char* actor = message == ID_TEXT_CHAT_MSG_REQ || message == ID_HEART_BEAT_REQ || message == ID_AUTH_FRIEND_REQ
         ? "fromuid" : "uid";
     if (message != ID_LOAD_CHAT_MSG_REQ && !body.isMember(actor)) return denied;
 
     switch (message) {
     case ID_LOAD_APPLICATIONS_REQ:
         return ApplicationCursor(body["apply_cursor"]) >= 0 ? Success : Error_Json;
+    case ID_AUTH_FRIEND_REQ:
+        if (!positive("touid") || body["touid"].asInt() == uid) return UidInvalid;
+        return body.size() == 3 && body["remark"].isString() ? Success : Error_Json;
     case ID_ADD_FRIEND_REQ:
         if (!positive("touid") || body["touid"].asInt() == uid) return UidInvalid;
         return body["applyname"].isString() && body["remark"].isString() ? Success : Error_Json;

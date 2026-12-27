@@ -1,5 +1,6 @@
 #include "MysqlDao.h"
 #include "Access.h"
+#include "utils.h"
 #include <limits>
 #include "ConfigMgr.h"
 #include <algorithm>
@@ -218,6 +219,68 @@ ErrorCodes MysqlDao::ApplyFriend(int from, int to, const std::string& message, c
 		}
 		// 待处理记录已锁定。同值重试时零行变化也视为成功。
 		write->executeUpdate();
+		con->commit();
+		return Success;
+	} catch (const sql::SQLException& e) {
+		std::cerr << "MySQL error code: " << e.getErrorCode() << std::endl;
+		return ProfileUpdateFailed;
+	}
+}
+
+ErrorCodes MysqlDao::ApproveFriend(int recipient, int applicant, const std::string& remark, FriendApproval& result) {
+	auto con = pool_->getConnection();
+	if (!con) return ProfileUpdateFailed;
+	Defer release([this, &con]() { pool_->returnConnection(std::move(con)); });
+	try {
+		con->setAutoCommit(false);
+		PendingApplication pending;
+		const auto error = LockApplication(*con, applicant, recipient, pending);
+		if (error != Success) return error;
+		const auto reverse = lightchat::FriendText(pending.remark);
+		if (!pending.id || reverse.empty()) return FriendRelationInvalid;
+
+		std::unique_ptr<sql::PreparedStatement> profile(con->prepareStatement(
+			"SELECT name, lightchat_id, sex, icon FROM user WHERE uid=?"));
+		profile->setInt(1, applicant);
+		std::unique_ptr<sql::ResultSet> row(profile->executeQuery());
+		if (!row->next()) return UidInvalid;
+		auto& peer = result.peer;
+		peer.remark = remark;
+		peer.uid = applicant;
+		peer.name = row->getString("name");
+		peer.lightchat_id = row->getString("lightchat_id");
+		peer.sex = row->getInt("sex");
+		peer.icon = row->getString("icon");
+
+		std::unique_ptr<sql::PreparedStatement> approve(con->prepareStatement(
+			"UPDATE friend_apply SET status=1 WHERE id=? AND status=0"));
+		approve->setInt64(1, pending.id);
+		if (approve->executeUpdate() != 1) return FriendRelationInvalid;
+
+		std::unique_ptr<sql::PreparedStatement> save(con->prepareStatement(
+			"INSERT INTO friend (self_id, friend_id, remark, status, deleted_at) VALUES (?,?,?,1,NULL) "
+			"ON DUPLICATE KEY UPDATE remark=?, status=1, deleted_at=NULL, updated_at=NOW()"));
+		const auto saveFriend = [&](int owner, int other, const std::string& value) {
+			save->setInt(1, owner);
+			save->setInt(2, other);
+			save->setString(3, value);
+			save->setString(4, value);
+			save->executeUpdate();
+		};
+		saveFriend(recipient, applicant, remark);
+		saveFriend(applicant, recipient, reverse);
+
+		result.thread_id = EnsurePrivateChat(*con, recipient, applicant);
+		if (!result.thread_id) return ProfileUpdateFailed;
+		// 恢复的私聊可能不在本次登录列表里。只取本方游标，审批本身不标记已读。
+		std::unique_ptr<sql::PreparedStatement> read(con->prepareStatement(
+			"SELECT last_read_message_id FROM chat_thread_read_state WHERE user_id=? AND thread_id=?"));
+		read->setInt(1, recipient);
+		read->setInt(2, result.thread_id);
+		std::unique_ptr<sql::ResultSet> cursor(read->executeQuery());
+		result.last_read_message_id = cursor->next() ? cursor->getInt("last_read_message_id") : 0;
+		result.SetMessages(recipient, pending.description, getCurrentTimestamp());
+		if (!InsertMessages(*con, result.messages)) return ProfileUpdateFailed;
 		con->commit();
 		return Success;
 	} catch (const sql::SQLException& e) {
