@@ -9,6 +9,21 @@ import sync_source as client
 
 
 class SyncTests(unittest.TestCase):
+    def test_web_sources(self):
+        for name in ("index.html", "package.json", "package-lock.json", "vite.config.ts",
+                     "tsconfig.json", "src/main.tsx", "src/style.css", "src/scene.svg",
+                     "src/App.test.tsx", "src/client.test.ts", "src/data.ts"):
+            with self.subTest(name=name):
+                self.assertTrue(receiver.allowed("web/" + name))
+
+    def test_web_exclusions(self):
+        for name in (".env", ".npmrc", "package.local.json", "private.json", "config.ts",
+                     "src/config.ts", "src/secret.ts", "src/local.ts", "src/data.private.ts",
+                     "src/../x.ts", "src/a.sql", "src/users.json", "src/auth.js",
+                     "node_modules/test/index.ts", "dist/index.html", "coverage/index.html"):
+            with self.subTest(name=name):
+                self.assertFalse(receiver.allowed("web/" + name))
+
     def test_development_paths(self):
         for name in ("CMakeLists.txt", "proto/message.proto", "tests/fixtures/tcp_frames.json",
                      "sql/schema.sql", "sql/upgrade.sql", "sql/seed.sql", "tests/fixtures/legacy.sql",

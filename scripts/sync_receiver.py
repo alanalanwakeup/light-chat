@@ -16,6 +16,10 @@ SOURCE = Path("/home/light/experiments/lightchat/src")
 MANIFEST = ".lightchat-sync.json"
 RESERVE = 20 * 1024**3
 SQL_FILES = {"sql/schema.sql", "sql/seed.sql", "sql/upgrade.sql", "tests/fixtures/legacy.sql"}
+WEB_FILES = {
+    "web/index.html", "web/package.json", "web/package-lock.json",
+    "web/tsconfig.json", "web/vite.config.ts",
+}
 CODE_DIRS = {
     "server/GateServer", "server/StatusServer", "server/ChatServer", "server/common",
     "tests", "tests/unit",
@@ -24,16 +28,20 @@ CODE_DIRS = {
 
 def allowed(name):
     directory, _, filename = name.rpartition("/")
+    if name in WEB_FILES:
+        return True
     if name in SQL_FILES or name == "tests/fixtures/tcp_frames.json" or name == "CMakeLists.txt":
         return True
     if filename == "CMakeLists.txt":
         return directory in CODE_DIRS | {"server", "proto"}
+    if re.search(r"secret|credential|password|passwd|private[_-]?key|^id_(rsa|ed25519)|"
+                 r"^config[_.-]|^local[_.-]|localconfig|[_.-](local|private)\.", filename, re.I):
+        return False
+    if directory == "web/src":
+        return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*\.(?:css|svg|(?:test\.)?tsx?)", filename))
     if directory not in CODE_DIRS | {"proto"}:
         return False
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]*\.(cpp|h|proto)", filename):
-        return False
-    if re.search(r"secret|credential|password|passwd|private[_-]?key|^id_(rsa|ed25519)|"
-                 r"^config[_.-]|^local[_.-]|localconfig|[_.-](local|private)\.", filename, re.I):
         return False
     return (directory == "proto") == filename.endswith(".proto")
 
