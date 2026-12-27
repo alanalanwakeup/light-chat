@@ -10,16 +10,21 @@ const server = await preview({
   logLevel: 'silent',
   preview: { host: '127.0.0.1', port: input.port, strictPort: true },
 })
-const sockets = new Set()
+const sockets = new Map()
 const beforeDisconnect = input.messages.slice(0, -2)
 let leftBeats = 0
 let rightBeats = 0
 server.httpServer.on('upgrade', (request, socket) => {
   if (request.url.startsWith('/ws/')) {
-    sockets.add(socket)
+    sockets.set(socket, request.url)
     socket.once('close', () => sockets.delete(socket))
   }
 })
+
+function verifyRoutes() {
+  const expected = input.twoNodes ? ['/ws/node_a', '/ws/node_b'] : ['/ws/node_a', '/ws/node_a']
+  assert.deepEqual([...sockets.values()].sort(), expected)
+}
 
 let errors = 0
 const button = (page, name) => page.getByRole('button', { name, exact: typeof name === 'string' })
@@ -120,7 +125,7 @@ async function verifyHistory(left, right) {
 }
 
 async function verifyHeartbeat() {
-  const original = [...sockets]
+  const original = [...sockets.keys()]
   assert.equal(original.length, 2)
   if (input.idle) {
     const startLeft = leftBeats
@@ -138,7 +143,7 @@ async function verifyHeartbeat() {
 async function verifyReconnect(left, right, pages, cursors, pushes) {
   const [offline, reply] = input.messages.slice(-2)
   // 八号刚刷新过页面，对应最后一条 WebSocket。只断开它，七号保持在线。
-  const receiver = [...sockets].at(-1)
+  const receiver = [...sockets.keys()].at(-1)
   const last = pages.at(-1).last
   const count = pushes.length
   await click(right, /乙/)
@@ -180,12 +185,14 @@ async function check(browser) {
   assert.notEqual(left.context(), right.context())
   // 只延后第一次 1018，两个请求均经真实网关到达 ChatServer。
   let confirmations = 0
+  let offlineNotice = false
   await left.routeWebSocket('**/ws/*', client => {
     const upstream = client.connectToServer()
     let held
     upstream.onMessage(frame => {
       const { id, body } = JSON.parse(frame)
       if (id === 1024 && body.error === 0) leftBeats++
+      if (id === 1021 && body.uid === 8 && body.error === 0) offlineNotice = true
       if (id !== 1018) return client.send(frame)
       confirmations++
       if (confirmations === 1) {
@@ -225,6 +232,7 @@ async function check(browser) {
   await Promise.all([login(left, 'seven', input.seven), login(right, 'eight', input.eight)])
   await home(left, '七号', '甲')
   await home(right, '八号', '乙')
+  verifyRoutes()
   await shot(left, 'inbox')
   step(2)
 
@@ -265,11 +273,14 @@ async function check(browser) {
   assert.equal(pages.at(-1).last, pushes[2])
   step(10)
   await verifyHistory(left, right)
+  verifyRoutes()
   assert.deepEqual(pages.slice(-2).map(page => page.size), [10, 3])
   assert.deepEqual(cursors.slice(-2), [0, pages.at(-2).last])
   step(13)
   await verifyHeartbeat()
   await verifyReconnect(left, right, pages, cursors, pushes)
+  verifyRoutes()
+  if (input.twoNodes) console.log('NODES OK')
   await left.getByLabel('搜索会话').fill('甲')
   await left.getByLabel('消息草稿').fill('临时草稿')
   await click(left, '退出登录')
@@ -280,7 +291,7 @@ async function check(browser) {
   step(18)
 
   await right.context().setOffline(true)
-  for (const socket of sockets) socket.destroy()
+  for (const socket of sockets.keys()) socket.destroy()
   await visible(right.getByText('正在重连…', { exact: true }))
   await click(right, '退出登录')
   await right.context().setOffline(false)
@@ -291,10 +302,26 @@ async function check(browser) {
   await visible(left.getByRole('log').getByText(input.messages.at(-1), { exact: true }))
   assert.deepEqual(await left.getByRole('log').locator('p').allTextContents(), input.messages)
   assert.equal(await left.locator('.unread').count(), 0)
-  await click(left, '退出登录')
   step(20)
-  assert.equal(errors, 0)
+
+  // 只剩左侧八号在线。双节点时右侧再次登录八号应优先分配到另一节点。
+  assert.equal(sockets.size, 1)
+  const [original] = sockets.values()
+  await right.setViewportSize(options.viewport)
+  await login(right, 'eight', input.eight)
+  await home(right, '八号', '乙')
+  await signedOut(left, '八号', '乙')
+  await visible(left.getByText('连接已断开，请重新登录。', { exact: true }))
+  assert(offlineNotice)
+  await visible(right.getByRole('log').getByText(input.messages.at(-1), { exact: true }))
+  assert.deepEqual(await right.getByRole('log').locator('p').allTextContents(), input.messages)
+  assert.equal(sockets.size, 1)
+  const [replacement] = sockets.values()
+  assert.equal(original !== replacement, input.twoNodes)
+  await click(right, '退出登录')
   step(21)
+  assert.equal(errors, 0)
+  step(22)
 }
 
 let browser

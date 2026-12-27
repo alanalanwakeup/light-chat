@@ -25,11 +25,12 @@ BROWSER_STEPS = [
     "退出后错误登录无旧账号信息",
     "重连期间退出清空旧账号信息",
     "切换账号后清空草稿与搜索",
+    "重复登录后旧浏览器收到 1021 并返回登录页，新浏览器恢复完整历史",
     "浏览器无页面异常",
 ]
 
 
-def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle):
+def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle, two_nodes):
     root = db.state.parent
     review = root / "deps/web-review"
     if review.resolve() != review or not (review / "node_modules/playwright").is_dir():
@@ -46,7 +47,7 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     payload = {
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
         "seven": db.keys["user7"], "eight": db.keys["user8"],
-        "messages": messages, "idle": check_idle,
+        "messages": messages, "idle": check_idle, "twoNodes": two_nodes,
     }
     # 不把凭证放在命令行、测试报告或 Playwright 的错误详情里。
     result = subprocess.run(["nice", "-n", "10", "node", "--input-type=module", "-e", BROWSER_CHECKS],
@@ -54,6 +55,9 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180 if check_idle else 110)
     for step, label in enumerate(BROWSER_STEPS, start=1):
         check(label, f"STEP {step}".encode() in result.stdout.splitlines())
+    if two_nodes:
+        check("登录、刷新和断线重连后两个浏览器均分属不同节点",
+              b"NODES OK" in result.stdout.splitlines())
     if check_idle:
         check("空闲 62 秒期间双方各收到至少三次心跳应答且原连接未断开",
               b"IDLE OK" in result.stdout.splitlines())

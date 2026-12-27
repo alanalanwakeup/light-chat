@@ -131,7 +131,7 @@ def verify_services(db, bin_dir, log, options):
         passed += 1
         log("PASS " + label)
 
-    two_nodes = action == "cluster"
+    two_nodes = action == "cluster" or options.get("two_nodes", False)
     names = ("node_a", "node_b") if two_nodes else ("node_a",)
     local_preview = action == "browser" and "ports" not in options
     gate, *chat_ports = ports(1 + len(names) + int(local_preview))
@@ -207,7 +207,7 @@ def verify_services(db, bin_dir, log, options):
 
         if action == "browser":
             verify_browser(db, gate, origin, preview, options["work"], check, sensitive,
-                           options["check_idle"])
+                           options["check_idle"], two_nodes)
         elif action == "cluster":
             verify_cluster(db, connect, ticket, check, marker)
         elif action == "protocol":

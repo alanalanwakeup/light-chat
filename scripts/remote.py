@@ -23,6 +23,8 @@ def parse_args(argv):
         command.add_argument("--config", choices=["Debug", "Release"], default="Debug")
         command.add_argument("--fresh", action="store_true", help="使用新的构建目录，保留已有目录")
         if action == "browser":
+            command.add_argument("--two-nodes", action="store_true",
+                                 help="启动两个聊天节点并核对两个浏览器的 WebSocket 路径")
             command.add_argument("--tunnel", action="store_true",
                                  help="通过本机 SSH 回环转发验证浏览器访问")
             command.add_argument("--check-idle", action="store_true",

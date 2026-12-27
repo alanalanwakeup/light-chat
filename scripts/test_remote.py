@@ -168,6 +168,12 @@ class TestClient(unittest.TestCase):
                     options["check_idle"] = False
                 invoke.assert_called_with(["ssh"], options, {"x": "hash"})
 
+    def test_two_nodes_option_is_browser_only(self):
+        self.assertFalse(remote.parse_args(["browser"]).two_nodes)
+        self.assertTrue(remote.parse_args(["browser", "--two-nodes", "--tunnel"]).two_nodes)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            remote.parse_args(["protocol", "--two-nodes"])
+
     def test_browser_idle_check_is_optional(self):
         self.assertFalse(remote.parse_args(["browser"]).check_idle)
         self.assertTrue(remote.parse_args(["browser", "--tunnel", "--check-idle"]).check_idle)
