@@ -7,10 +7,14 @@ import time
 BROWSER_STEPS = [
     "两个独立浏览器上下文打开首页",
     "真实登录及双向好友备注",
+    "输入保留本地过滤，改词后迟到的好友应答不覆盖未命中结果",
+    "查询本人提示，数字 ID 优先于编号，陌生人只展示公开资料",
+    "按带前导零的编号找到已有好友并跳转到备注对应的私聊",
     "资料页区分双方备注与公开名字，显示性别和 LightChat ID",
     "无会话好友的空备注回退与未知性别",
     "拒绝空白和超长备注，修改后联系人与资料同步且对方不变",
     "从资料进入私聊时标题和列表使用新备注",
+    "窄屏从联系人查找陌生人和好友，跳转后清空搜索",
     "窄屏按 Esc 取消备注编辑、返回列表及布局",
     "暂扣首个 ACK 时对方已收到文本",
     "确认超时后原地重试和迟到确认",
@@ -29,7 +33,7 @@ BROWSER_STEPS = [
     "重复登录后旧浏览器收到 1021 并返回登录页，新浏览器恢复完整历史",
     "七号重新登录后仍能看到自己修改的备注",
     "十号与七号没有会话，单向好友无法发起私聊或修改备注",
-    "十号从联系人发起首次私聊，重新打开复用同一会话",
+    "十号查找单向好友不跳转，查找七号发起首次私聊，资料页复用同一会话",
     "七号在线收到首条消息，保留原会话及草稿，新会话未读为一",
     "首次私聊的双方能互相回复，历史和推送合并后无重复",
     "浏览器无页面异常",
@@ -53,6 +57,8 @@ def verify_browser(db, gate, origin, preview, work, check, sensitive, check_idle
     first_messages = [marker + "首次来信", marker + "首次回复"]
     # 只改本轮临时库，十号和七号互为好友，十号单方保留八号。
     db.sql("""
+        INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`)
+        VALUES (11,'十一号','00000008','eleven@example.invalid','','','');
         INSERT INTO friend (self_id,friend_id) VALUES (10,8);
         UPDATE user SET sex=1 WHERE uid=7;
         UPDATE user SET sex=2 WHERE uid=8;
