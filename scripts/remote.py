@@ -24,6 +24,8 @@ def parse_args(argv):
         if action == "browser":
             command.add_argument("--tunnel", action="store_true",
                                  help="通过本机 SSH 回环转发验证浏览器访问")
+            command.add_argument("--check-idle", action="store_true",
+                                 help="另等 62 秒，验证双账号空闲心跳与连接保活")
         if action == "test":
             command.add_argument("-R", "--filter", help="按 CTest 正则表达式筛选用例")
         if action == "websocket":

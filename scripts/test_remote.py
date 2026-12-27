@@ -133,7 +133,11 @@ class TestClient(unittest.TestCase):
                     options["check_idle"] = False
                 invoke.assert_called_with(["ssh"], options, {"x": "hash"})
 
-    def test_idle_check_requires_websocket(self):
+    def test_browser_idle_check_is_optional(self):
+        self.assertFalse(remote.parse_args(["browser"]).check_idle)
+        self.assertTrue(remote.parse_args(["browser", "--tunnel", "--check-idle"]).check_idle)
+
+    def test_idle_check_requires_websocket_or_browser(self):
         self.assertTrue(remote.parse_args(["websocket", "--check-idle"]).check_idle)
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             remote.parse_args(["protocol", "--check-idle"])

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { setTimeout as delay } from 'node:timers/promises'
 import { preview } from 'vite'
 
 const input = JSON.parse(readFileSync(0, 'utf8'))
@@ -10,6 +11,9 @@ const server = await preview({
   preview: { host: '127.0.0.1', port: input.port, strictPort: true },
 })
 const sockets = new Set()
+const beforeDisconnect = input.messages.slice(0, -2)
+let leftBeats = 0
+let rightBeats = 0
 server.httpServer.on('upgrade', (request, socket) => {
   if (request.url.startsWith('/ws/')) {
     sockets.add(socket)
@@ -48,10 +52,168 @@ async function signedOut(page, name, remark) {
   assert.equal(await page.getByLabel('密码', { exact: true }).inputValue(), '')
 }
 
+async function send(page, text, enter = false) {
+  const draft = page.getByLabel('消息草稿')
+  await draft.fill(text)
+  if (enter) await draft.press('Enter')
+  else await click(page, '发送消息')
+  assert.equal(await draft.inputValue(), '')
+}
+
+async function verifyMessages(left, right) {
+  const [first, reply, last] = input.messages
+  const log = page => page.getByRole('log')
+  const bubble = (page, text) => log(page).getByText(text, { exact: true })
+  const sent = page => log(page).getByText('已发送', { exact: true })
+  await click(right, /乙/)
+  await send(left, first, true)
+  await visible(log(left).getByText('发送中…'))
+  await visible(bubble(right, first))
+  assert.equal(await sent(left).count(), 0)
+  step(7)
+
+  await button(left, '重试').waitFor({ state: 'visible', timeout: 20000 })
+  await visible(log(left).getByText('确认超时'))
+  await click(left, '重试')
+  await visible(sent(left))
+  await visible(bubble(left, first))
+  assert.equal(await button(left, '重试').count(), 0)
+  step(8)
+
+  // 两端再各发一条，确保在最后一次检查前已经处理过重试推送和两次确认。
+  await send(right, reply)
+  await visible(sent(right))
+  await visible(bubble(left, reply))
+  await send(left, last)
+  await visible(sent(left).nth(1))
+  await visible(bubble(right, last))
+  for (const page of [left, right]) {
+    assert.deepEqual(await log(page).locator('p').allTextContents(), input.messages.slice(0, 3))
+    await page.locator('.thread .unread').waitFor({ state: 'detached' })
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }
+  await click(right, '返回会话列表')
+  await visible(button(right, /乙/))
+  step(9)
+}
+
+async function verifyHistory(left, right) {
+  // 八号停留在窄屏会话列表，收到推送时不应提交已读。
+  for (const text of beforeDisconnect.slice(3)) await send(left, text)
+  await visible(left.getByRole('log').getByText('已发送', { exact: true }).nth(beforeDisconnect.length - 2))
+  await visible(right.getByLabel('10 条未读'))
+  step(11)
+
+  await right.reload()
+  await login(right, 'eight', input.eight)
+  await visible(right.getByLabel('10 条未读'))
+  await click(right, /乙/)
+  const log = right.getByRole('log')
+  await visible(log.getByText(beforeDisconnect.at(-1), { exact: true }))
+  assert.deepEqual(await log.locator('p').allTextContents(), beforeDisconnect)
+  await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  step(12)
+
+  await click(right, '返回会话列表')
+  await visible(button(right, /乙/))
+  assert.equal(await right.locator('.unread').count(), 0)
+}
+
+async function verifyHeartbeat() {
+  const original = [...sockets]
+  assert.equal(original.length, 2)
+  if (input.idle) {
+    const startLeft = leftBeats
+    const startRight = rightBeats
+    await delay(62000)
+    assert(leftBeats - startLeft >= 3 && rightBeats - startRight >= 3)
+    assert(original.every(socket => sockets.has(socket)))
+    console.log('IDLE OK')
+  }
+  for (let i = 0; i < 250 && !leftBeats; i++) await delay(100)
+  assert(leftBeats > 0)
+  step(14)
+}
+
+async function verifyReconnect(left, right, pages, cursors, pushes) {
+  const [offline, reply] = input.messages.slice(-2)
+  // 八号刚刷新过页面，对应最后一条 WebSocket。只断开它，七号保持在线。
+  const receiver = [...sockets].at(-1)
+  const last = pages.at(-1).last
+  const count = pushes.length
+  await click(right, /乙/)
+  const draft = right.getByLabel('消息草稿')
+  await draft.fill(reply)
+  await right.context().setOffline(true)
+  receiver.destroy()
+  await visible(right.getByText('正在重连，草稿已保留'))
+  assert(await button(right, '发送消息').isDisabled())
+  await send(left, offline)
+  const sent = left.getByRole('log').getByText('已发送', { exact: true })
+  await visible(sent.nth(beforeDisconnect.length - 1))
+  step(15)
+
+  await right.context().setOffline(false)
+  const log = right.getByRole('log')
+  await visible(log.getByText(offline, { exact: true }))
+  assert.equal(await draft.inputValue(), reply)
+  assert.deepEqual(await log.locator('p').allTextContents(), input.messages.slice(0, -1))
+  assert.equal(pushes.length, count)
+  assert.equal(cursors.at(-1), last)
+  assert.equal(pages.at(-1).size, 1)
+  await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  step(16)
+  await click(right, '发送消息')
+  await visible(log.getByText('已发送', { exact: true }).nth(1))
+  await visible(left.getByRole('log').getByText(reply, { exact: true }))
+  for (const page of [left, right]) {
+    assert.deepEqual(await page.getByRole('log').locator('p').allTextContents(), input.messages)
+    await page.locator('.thread .unread').waitFor({ state: 'detached' })
+  }
+  await click(right, '返回会话列表')
+  step(17)
+}
+
 async function check(browser) {
   const options = { viewport: { width: 1280, height: 800 }, locale: 'zh-CN' }
   const [left, right] = await Promise.all([browser.newPage(options), browser.newPage(options)])
   assert.notEqual(left.context(), right.context())
+  // 只延后第一次 1018，两个请求均经真实网关到达 ChatServer。
+  let confirmations = 0
+  await left.routeWebSocket('**/ws/*', client => {
+    const upstream = client.connectToServer()
+    let held
+    upstream.onMessage(frame => {
+      const { id, body } = JSON.parse(frame)
+      if (id === 1024 && body.error === 0) leftBeats++
+      if (id !== 1018) return client.send(frame)
+      confirmations++
+      if (confirmations === 1) {
+        held = frame
+        return
+      }
+      client.send(frame)
+      if (held) {
+        client.send(held)
+        held = undefined
+      }
+    })
+  })
+  const pushes = []
+  const cursors = []
+  const pages = []
+  right.on('websocket', socket => {
+    socket.on('framesent', ({ payload }) => {
+      const { id, body } = JSON.parse(payload)
+      if (id === 1029) cursors.push(body.message_id)
+    })
+    socket.on('framereceived', ({ payload }) => {
+      const { id, body } = JSON.parse(payload)
+      if (id === 1024 && body.error === 0) rightBeats++
+      if (id === 1019) pushes.push(body.chat_datas[0].message_id)
+      if (id === 1030) pages.push({ size: body.chat_datas?.length ?? 0, last: body.last_message_id })
+    })
+  })
   for (const page of [left, right]) {
     page.setDefaultTimeout(8000)
     page.on('pageerror', () => errors++)
@@ -94,6 +256,20 @@ async function check(browser) {
   await visible(right.getByLabel('搜索会话'))
   step(6)
 
+  await verifyMessages(left, right)
+  assert.equal(confirmations, 3)
+  assert.equal(pushes.length, 3)
+  assert.equal(pushes[0], pushes[1])
+  assert.notEqual(pushes[0], pushes[2])
+  assert.equal(cursors.at(-1), pushes[0])
+  assert.equal(pages.at(-1).last, pushes[2])
+  step(10)
+  await verifyHistory(left, right)
+  assert.deepEqual(pages.slice(-2).map(page => page.size), [10, 3])
+  assert.deepEqual(cursors.slice(-2), [0, pages.at(-2).last])
+  step(13)
+  await verifyHeartbeat()
+  await verifyReconnect(left, right, pages, cursors, pushes)
   await left.getByLabel('搜索会话').fill('甲')
   await left.getByLabel('消息草稿').fill('临时草稿')
   await click(left, '退出登录')
@@ -101,18 +277,24 @@ async function check(browser) {
   await login(left, 'seven', input.eight)
   await visible(left.getByRole('alert'))
   await signedOut(left, '七号', '甲')
-  step(7)
+  step(18)
 
+  await right.context().setOffline(true)
   for (const socket of sockets) socket.destroy()
-  await visible(right.getByText('连接已断开，请重新登录。'))
+  await visible(right.getByText('正在重连…', { exact: true }))
+  await click(right, '退出登录')
+  await right.context().setOffline(false)
   await signedOut(right, '八号', '乙')
-  step(8)
+  step(19)
   await login(left, 'eight', input.eight)
   await home(left, '八号', '乙')
+  await visible(left.getByRole('log').getByText(input.messages.at(-1), { exact: true }))
+  assert.deepEqual(await left.getByRole('log').locator('p').allTextContents(), input.messages)
+  assert.equal(await left.locator('.unread').count(), 0)
   await click(left, '退出登录')
-  step(9)
+  step(20)
   assert.equal(errors, 0)
-  step(10)
+  step(21)
 }
 
 let browser

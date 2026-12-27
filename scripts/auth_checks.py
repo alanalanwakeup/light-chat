@@ -190,7 +190,8 @@ def verify_services(db, bin_dir, log, options):
             return login
 
         if action == "browser":
-            verify_browser(db, gate, origin, preview, options["work"], check, sensitive)
+            verify_browser(db, gate, origin, preview, options["work"], check, sensitive,
+                           options["check_idle"])
         elif action == "protocol":
             verify_protocol(db, connect, ticket, check, sensitive, log)
         elif action == "websocket":
