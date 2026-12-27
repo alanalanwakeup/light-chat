@@ -2,8 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { Session } from './client'
 import { Avatar } from './Avatar'
 
-function Popup({ label, icon, children }: {
-  label: string, icon: string, children: (close: () => void) => ReactNode
+export function Popup({ label, icon, children, disabled }: {
+  label: string, icon: string, disabled?: boolean, children: (close: () => void) => ReactNode
 }) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLDivElement>(null)
@@ -31,9 +31,9 @@ function Popup({ label, icon, children }: {
     <div ref={anchor} className="popup" onBlur={event => {
       if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false)
     }}>
-      <button ref={trigger} aria-label={label} title={label} aria-expanded={open}
+      <button ref={trigger} disabled={disabled} aria-label={label} title={label} aria-expanded={open}
         className={icon} onClick={() => setOpen(!open)} />
-      {open && <div className="popup-content">{children(() => setOpen(false))}</div>}
+      {open && !disabled && <div className="popup-content">{children(() => setOpen(false))}</div>}
     </div>
   )
 }

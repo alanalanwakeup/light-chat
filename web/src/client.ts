@@ -48,7 +48,17 @@ export interface Messaging {
   markRead(threadId: number, through: number): void
 }
 
+// 1041 限制的是去掉首尾空白后的 UTF-8 字节数。
+export function remarkProblem(value: string) {
+  const remark = value.trim()
+  if (!remark) return '备注不能为空'
+  if (/[\0\r\n\uD800-\uDFFF]/u.test(remark)) return '备注中包含无效字符'
+  if (new TextEncoder().encode(remark).length > 255) return '备注不能超过 255 字节'
+  return ''
+}
+
 export interface Session {
+  updateRemark?(friendId: number, remark: string): Promise<void>
   refreshFriend?(friendId: number): Promise<boolean>
   openChat?(friendId: number): Promise<number>
   account: Account

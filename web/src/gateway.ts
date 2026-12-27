@@ -1,4 +1,4 @@
-import type { Account, ChatClient, Conversation, Session } from './client'
+import { remarkProblem, type Account, type ChatClient, type Conversation, type Session } from './client'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -75,6 +75,7 @@ class OnlineSession implements Session {
   private attempt = 0
   private retryTimer?: number
   private loading?: Promise<readonly Conversation[]>
+  private saving = new Map<number, Promise<void>>()
   private opening = new Map<number, Promise<number>>()
   private discovering = new Map<number, Promise<Conversation[]>>()
   readonly messaging: TextChat
@@ -110,6 +111,7 @@ class OnlineSession implements Session {
     channel.closed.addEventListener('abort', () => {
       if (this.closed.aborted || this.channel !== channel) return
       if (channel.permanent) return this.close()
+      this.saving.clear()
       this.opening.clear()
       this.discovering.clear()
       this.messaging.suspend()
@@ -185,9 +187,33 @@ class OnlineSession implements Session {
     this.messaging.updatePeer(peer)
   }
 
-  async refreshFriend(id: number) {
-    const peer = this.friend(id)
+  async updateRemark(id: number, value: string) {
     const channel = this.channel
+    const remark = value.trim()
+    if (this.saving.has(id) || !this.connected || channel.closed.aborted || id === this.uid ||
+        this.friend(id)?.relation !== 'active' || remarkProblem(remark)) throw new Error()
+
+    const save = channel.request(1041, { uid: this.uid, friend_id: id, remark }).then(result => {
+      const peer = this.friend(id)
+      if (!peer || channel.closed.aborted || result.uid !== this.uid || result.friend_id !== id) throw new Error()
+      if (result.error === 1017) this.updateFriend({ ...peer, relation: 'inactive' })
+      if (result.error !== 0 || result.remark !== remark) throw new Error()
+      this.updateFriend({ ...peer, remark, name: remark })
+    })
+    this.saving.set(id, save)
+    try {
+      await save
+    } finally {
+      if (this.saving.get(id) === save) this.saving.delete(id)
+    }
+  }
+
+  async refreshFriend(id: number) {
+    const channel = this.channel
+    // 避免切回页面触发的 1045 在写入完成前取走旧备注。
+    const save = this.saving.get(id)
+    if (save) await save.catch(() => {})
+    const peer = this.friend(id)
     if (!peer || id === this.uid || !this.connected || channel.closed.aborted) return false
     const checking: Account = { ...peer, relation: 'checking' }
     this.updateFriend(checking)

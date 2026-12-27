@@ -5,6 +5,7 @@ import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { canMessage, textProblem } from './messages'
 import { ComposerTools, Sidebar } from './Tools'
+import { RemarkMenu } from './RemarkMenu'
 
 export function App({ client }: { client: ChatClient }) {
   const [session, setSession] = useState<Session>()
@@ -179,7 +180,14 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
             <h2>联系人资料</h2>
           </header>
           <div className="profile">
-            <ContactIdentity person={person} />
+            <ContactIdentity person={person}>
+              {session.updateRemark && <RemarkMenu key={person.id} person={person} online={online}
+                save={value => session.updateRemark!(person.id, value)}
+                onSaved={() => {
+                  // 新备注可能不再匹配原来的搜索，保留正在查看的联系人。
+                  if (query) switchList(true, person.id)
+                }} />}
+            </ContactIdentity>
             {list.status === 'ready' && (related || session.openChat) ? (
               <div className="actions">
                 <button className="open-chat" onClick={openChat}
@@ -206,7 +214,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   )
 }
 
-function ContactIdentity({ person }: { person: Account }) {
+function ContactIdentity({ person, children }: { person: Account, children: React.ReactNode }) {
   const sex = person.sex ?? 0
   return (
     <div className="identity">
@@ -217,6 +225,7 @@ function ContactIdentity({ person }: { person: Account }) {
           <span className="sex" data-sex={sex}>
             <span className="sr-only">性别</span>{['未知', '男', '女'][sex]}
           </span>
+          {children}
         </div>
         {(person.publicName || person.handle) && (
           <dl>
