@@ -28,10 +28,11 @@ python -B scripts/sync_source.py
 | `sql/` | `schema.sql`、`seed.sql`、`upgrade.sql` |
 | `web/` | `index.html`、`package.json`、`package-lock.json`、`tsconfig.json`、`vite.config.ts` |
 | `web/src/` | `.ts`、`.tsx`、`.test.ts`、`.test.tsx`、`.css`、`.svg` |
+| `web/src/qt/` | 仅限 `QT_ASSETS` 列出的旧版 JPG 和 PNG，发送端和接收端都核对 SHA-256 |
 
 [前端构建](WEB.md)使用独立临时目录。`node_modules/`、`dist/`、`coverage/`、`.npmrc` 和 `.env` 不参与同步。
 
-文件主名以英文字母开头，只含英文字母、数字、下划线和连字符。其他路径一律排除，包括 `.git/`、`.codex/`、交接文档、脚本、运行配置和生成文件。扩展目录或文件类型时同步更新规则与[单元测试](../scripts/test_sync.py)。脚本会拦截链接、二进制特征和部分常见凭证格式。源码和测试样本仍须使用合成数据，禁止写入真实凭证。
+文件主名以英文字母开头，只含英文字母、数字、下划线和连字符。其他路径一律排除，包括 `.git/`、`.codex/`、交接文档、脚本、运行配置和生成文件。扩展目录或文件类型时同步更新规则与[单元测试](../scripts/test_sync.py)。脚本会拦截链接、未经核对的二进制文件和部分常见凭证格式。更新界面图片时，先核对来源和内容，再更新 `scripts/sync_receiver.py` 的文件名与摘要。源码和测试样本仍须使用合成数据，禁止写入真实凭证。
 
 远端 `src/.lightchat-sync.json` 只记录受管相对路径与 SHA-256。发送端先发摘要，再传有变化的文件。重命名按新增和移除处理。仅移除上次已同步、内容未变且本地已移除的文件。不清空目录，不触碰清单外的其他文件，不反向拉取远端改动。
 
