@@ -65,6 +65,125 @@ async function connect(info: typeof login & Record<string, unknown> = login) {
   return connecting
 }
 
+describe('邮箱验证码请求', () => {
+  const email = 'test+1@example.invalid'
+
+  it('保留旧路由，只提交邮箱，识别成功及冷却', async () => {
+    for (const error of [0, 3]) {
+      http.mockResolvedValueOnce(response({ error, email }))
+      const signal = new AbortController().signal
+      expect(await gateway.requestCode(' ' + email + ' ', signal)).toBe(error ? 'cooldown' : 'sent')
+      expect(http).toHaveBeenLastCalledWith('/get_varifycode', expect.objectContaining({
+        method: 'POST', redirect: 'error', body: JSON.stringify({ email }),
+      }))
+    }
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('拦截无效地址，拒绝投递失败、错误邮箱和泄漏验证码的应答', async () => {
+    const signal = new AbortController().signal
+    for (const bad of ['a@x.y\\nBcc:b@b.c', 'a@x.', 'a@-b.c', 'a,b@x.c', 'a@' + 'b'.repeat(64) + '.c']) {
+      await expect(gateway.requestCode(bad, signal)).rejects.toThrow()
+    }
+    expect(http).not.toHaveBeenCalled()
+    for (const data of [{ error: 1, email }, { error: 2, email }, { error: 1002 }, { error: 0 },
+        { error: 0, email: 'other@example.invalid' }, { error: 0, email, code: 'abcd' }]) {
+      http.mockResolvedValueOnce(response(data))
+      await expect(gateway.requestCode(email, signal)).rejects.toThrow()
+    }
+  })
+
+  it('超时中断 HTTP，不重发', async () => {
+    http.mockImplementationOnce((_, init) => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(new Error()))
+    }))
+    const rejected = expect(gateway.requestCode(email, new AbortController().signal)).rejects.toThrow()
+    await vi.advanceTimersByTimeAsync(15000)
+    await rejected
+    expect(http).toHaveBeenCalledOnce()
+  })
+})
+
+describe('重置密码接口', () => {
+  const input = { ...credentials, handle: '00000008', code: '0a3f' }
+  const signal = new AbortController().signal
+  const reply = { email: input.email, lightchat_id: input.handle, error: 0 }
+
+  it('user 为完整 ID，只提交重置需要的四个字段', async () => {
+    http.mockResolvedValueOnce(response(reply))
+    expect(await gateway.resetPassword(input, signal)).toBe('reset')
+    expect(http).toHaveBeenCalledWith('/reset_pwd', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({
+        user: input.handle, email: input.email, passwd: input.password, varifycode: input.code,
+      }),
+    }))
+  })
+
+  it('阻止无效请求并区分错误、过期和身份不符', async () => {
+    for (const bad of [{ handle: '' }, { handle: 'x\0x' }, { code: '123' }, { password: 'a'.repeat(16) }]) {
+      await expect(gateway.resetPassword({ ...input, ...bad }, signal)).rejects.toThrow()
+    }
+    expect(http).not.toHaveBeenCalled()
+    for (const [error, expected] of [[1003, 'expired'], [1004, 'wrong'], [1007, 'identity']]) {
+      http.mockResolvedValueOnce(response({ error }))
+      expect(await gateway.resetPassword(input, signal)).toBe(expected)
+    }
+  })
+
+  it('拒绝身份不一致、泄漏口令或验证码及写库失败的应答', async () => {
+    for (const body of [{ ...reply, lightchat_id: '8' }, { ...reply, email: 'wrong@example.invalid' },
+        { ...reply, passwd: input.password }, { ...reply, varifycode: input.code },
+        { error: 1007, email: input.email }, { error: 1008 }, { error: 1012 }]) {
+      http.mockResolvedValueOnce(response(body))
+      await expect(gateway.resetPassword(input, signal)).rejects.toThrow()
+    }
+  })
+})
+
+describe('注册接口', () => {
+  const input = { ...credentials, confirm: credentials.password, name: '晨光', code: '0a3f' }
+  const signal = new AbortController().signal
+  const reply = { uid: 1111, email: input.email, name: input.name, lightchat_id: 'sunny007', error: 0 }
+
+  it('只发旧版七个注册字段，随机选用内置头像，成功无需登录票据', async () => {
+    http.mockImplementationOnce(async (url, init) => {
+      expect(url).toBe('/user_register')
+      expect(init.method).toBe('POST')
+      const body = JSON.parse(init.body)
+      expect(body).toEqual({ name: input.name, email: input.email, passwd: input.password,
+        confirm: input.confirm, varifycode: input.code, sex: 0, icon: expect.stringMatching(/^:\/res\/head_[1-5]\.jpg$/) })
+      return response({ ...reply, icon: body.icon })
+    })
+    expect(await gateway.register(input, signal)).toBe('created')
+    expect(http).toHaveBeenCalledOnce()
+  })
+
+  it('无效输入不发出，区分验证码、邮箱与口令错误', async () => {
+    await expect(gateway.register({ ...input, code: '0A3F' }, signal)).rejects.toThrow()
+    expect(http).not.toHaveBeenCalled()
+    for (const [error, expected] of [[1003, 'expired'], [1004, 'wrong'], [1005, 'duplicate'], [1006, 'mismatch']]) {
+      http.mockResolvedValueOnce(response({ error }))
+      expect(await gateway.register(input, signal)).toBe(expected)
+    }
+  })
+
+  it('拒绝身份不匹配、泄漏敏感字段及未知错误的响应', async () => {
+    for (const extra of [{ uid: 0 }, { lightchat_id: 'bad' }, { email: 'other@example.invalid' },
+        { icon: 'unknown' }, { name: '其他人' }, { varifycode: input.code }, { passwd: input.password }, { error: 1012 }]) {
+      http.mockImplementationOnce(async (_, init) => response({ ...reply, icon: JSON.parse(init.body).icon, ...extra }))
+      await expect(gateway.register(input, signal)).rejects.toThrow()
+    }
+  })
+
+  it('只映射旧版内置头像，未识别的路径沿用默认头像', async () => {
+    const peer = { ...login.friend_list[0], icon: 'https://example.invalid/profile' }
+    const session = await connect({ ...login, icon: ':/res/head_2.jpg', friend_list: [peer] })
+    expect(session.account.portrait).toBe(1)
+    expect(session.contacts[0].portrait).toBeUndefined()
+    session.close()
+  })
+})
+
 describe('网关登录', () => {
   it('按同源路径升级，令牌仅用于首条鉴权消息', async () => {
     const connecting = start()

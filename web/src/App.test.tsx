@@ -28,7 +28,12 @@ function setup() {
       conversations, closed: controller.signal, close: () => controller.abort(),
     }
   }
-  const client = { login: vi.fn<ChatClient['login']>().mockImplementation(async () => session()) }
+  const client = {
+    login: vi.fn<ChatClient['login']>().mockImplementation(async () => session()),
+    register: vi.fn<ChatClient['register']>().mockResolvedValue('created'),
+    resetPassword: vi.fn<ChatClient['resetPassword']>().mockResolvedValue('reset'),
+    requestCode: vi.fn<ChatClient['requestCode']>().mockResolvedValue('sent'),
+  }
   function enableChat(query?: ConstructorParameters<typeof TextChat>[3], connection?: Session['connection']) {
     const active = session()
     const write = vi.fn()

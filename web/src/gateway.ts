@@ -1,5 +1,5 @@
 import {
-  friendTextProblem, HandleError, normalizeHandle, profileNameProblem,
+  friendTextProblem, HandleError, normalizeHandle, profileNameProblem, accountProblem, validCodeEmail,
   type ProfileEdit, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session,
 } from './client'
 import { Applications } from './applications'
@@ -25,6 +25,8 @@ function profile(data: Body, useRemark = false): Account {
   const remark = useRemark && typeof data.remark === 'string' ? data.remark.trim() : ''
   const name = typeof data.name === 'string' ? data.name.trim() : ''
   const account: Account = { id, name: remark || name || handle || `用户 ${id}`, handle }
+  const image = typeof data.icon === 'string' && /^:\/res\/head_([1-5])\.jpg$/.exec(data.icon)
+  if (image) account.portrait = Number(image[1]) - 1
   if (useRemark) {
     account.remark = remark
     account.publicName = name
@@ -523,30 +525,80 @@ class OnlineSession implements Session {
   }
 }
 
-export const gateway: ChatClient = {
-  async login({ email, password }, signal) {
-    const http = new AbortController()
-    const cancel = () => http.abort()
-    signal.throwIfAborted()
-    signal.addEventListener('abort', cancel)
-    const timer = window.setTimeout(cancel, 15000)
-    let result: Body
-    try {
-      const response = await fetch('/user_login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, passwd: password }),
-        redirect: 'error',
-        signal: http.signal,
-      })
-      if (!response.ok) throw new Error()
-      result = object(await response.json())
-    } finally {
-      window.clearTimeout(timer)
-      signal.removeEventListener('abort', cancel)
-    }
+async function post(path: string, body: Body, signal: AbortSignal) {
+  const http = new AbortController()
+  const cancel = () => http.abort()
+  signal.throwIfAborted()
+  signal.addEventListener('abort', cancel)
+  const timer = window.setTimeout(cancel, 15000)
+  let result: Body
+  try {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: http.signal,
+    })
+    if (!response.ok) throw new Error()
+    result = object(await response.json())
+  } finally {
+    window.clearTimeout(timer)
+    signal.removeEventListener('abort', cancel)
+  }
 
-    signal.throwIfAborted()
+  signal.throwIfAborted()
+  return result
+}
+
+export const gateway: ChatClient = {
+  async requestCode(address, signal) {
+    const email = address.trim()
+    if (!validCodeEmail(email)) throw new Error()
+    const result = await post('/get_varifycode', { email }, signal)
+    if (result.email !== email || Object.keys(result).length !== 2) throw new Error()
+    if (result.error === 3) return 'cooldown'
+    if (result.error !== 0) throw new Error()
+    return 'sent'
+  },
+
+  async resetPassword(input, signal) {
+    if (accountProblem(input)) throw new Error()
+    const { handle, email, password, code } = input
+    const result = await post('/reset_pwd', {
+      user: handle, email, passwd: password, varifycode: code,
+    }, signal)
+    if (Object.keys(result).length === 1) {
+      if (result.error === 1003) return 'expired'
+      if (result.error === 1004) return 'wrong'
+      if (result.error === 1007) return 'identity'
+    }
+    if (result.error !== 0 || Object.keys(result).length !== 3 || result.email !== email ||
+        result.lightchat_id !== handle) throw new Error()
+    return 'reset'
+  },
+
+  async register(input, signal) {
+    if (accountProblem(input)) throw new Error()
+    const { name, email, password, confirm, code } = input
+    const icon = ':/res/head_' + (1 + Math.floor(Math.random() * 5)) + '.jpg'
+    const result = await post('/user_register', {
+      name, email, passwd: password, confirm, sex: 0, icon, varifycode: code,
+    }, signal)
+    if (Object.keys(result).length === 1) {
+      if (result.error === 1003) return 'expired'
+      if (result.error === 1004) return 'wrong'
+      if (result.error === 1005) return 'duplicate'
+      if (result.error === 1006) return 'mismatch'
+    }
+    if (result.error !== 0 || Object.keys(result).length !== 6 || result.email !== email ||
+        result.name !== name || result.icon !== icon || positive(result.uid) > 2147483647 ||
+        typeof result.lightchat_id !== 'string' || !/^[a-z0-9]{8,12}$/.test(result.lightchat_id)) throw new Error()
+    return 'created'
+  },
+
+  async login({ email, password }, signal) {
+    const result = await post('/user_login', { email, passwd: password }, signal)
     const { token, ws_path: path } = result
     if (result.error !== 0 || typeof token !== 'string' || !token ||
         typeof path !== 'string' || !/^\/ws\/[A-Za-z0-9_-]+$/.test(path)) throw new Error()

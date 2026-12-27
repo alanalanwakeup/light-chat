@@ -8,5 +8,5 @@ import fifth from './qt/head_5.jpg'
 const portraits = [first, second, third, fourth, fifth]
 
 export function Avatar({ person }: { person: Account }) {
-  return <img className="avatar" src={portraits[person.id % portraits.length]} alt="" />
+  return <img className="avatar" src={portraits[person.portrait ?? person.id % portraits.length]} alt="" />
 }

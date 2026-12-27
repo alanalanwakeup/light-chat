@@ -8,6 +8,7 @@ export interface Account {
   // name 是列表和标题使用的显示名，好友有备注时会与公开名字不同。
   name: string
   publicName?: string
+  portrait?: number
   sex?: 0 | 1 | 2
   handle?: string
   nextHandleDate?: string
@@ -132,6 +133,50 @@ export interface Session {
   close(): void
 }
 
+export function validCodeEmail(value: string) {
+  const [local, domain, extra] = value.split('@')
+  if (extra !== undefined || !domain?.includes('.') || value.length > 254 ||
+      !local || local.length > 64 || /[^a-z0-9._+-]/i.test(local) ||
+      local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false
+  return domain.split('.').every(part => part.length > 0 && part.length <= 63 &&
+    !/[^a-z0-9-]/i.test(part) && !part.startsWith('-') && !part.endsWith('-'))
+}
+
+export interface Registration extends Credentials {
+  name: string
+  confirm: string
+  code: string
+}
+
+export interface PasswordReset extends Credentials {
+  handle: string
+  code: string
+}
+
+export function accountProblem(input: Registration | PasswordReset) {
+  const { email, password, code } = input
+  if ('name' in input) {
+    const invalidName = profileNameProblem(input.name)
+    if (invalidName) return invalidName
+  } else {
+    if (!input.handle.trim()) return 'LightChat ID 不能为空'
+    if (input.handle.trim() !== input.handle || Array.from(input.handle).length > 20 ||
+        /[\0\r\n]/.test(input.handle)) return '请输入有效的 LightChat ID'
+  }
+  if (!validCodeEmail(email)) return '邮箱地址不正确'
+  if (password.length < 6 || password.length > 15) return '密码长度应为 6 至 15 位'
+  if (/[^a-zA-Z0-9!@#$%^&*.]/.test(password)) return '密码仅支持字母、数字和 !@#$%^&*.'
+  if ('confirm' in input && password !== input.confirm) return '两次输入的密码不一致'
+  if (!/^[0-9a-f]{4}$/.test(code)) return '请输入邮件中的四位验证码'
+}
+
+export type RegistrationResult = 'created' | 'expired' | 'wrong' | 'duplicate' | 'mismatch'
+
+export type ResetResult = 'reset' | 'expired' | 'wrong' | 'identity'
+
 export interface ChatClient {
+  resetPassword(input: PasswordReset, signal: AbortSignal): Promise<ResetResult>
+  register(input: Registration, signal: AbortSignal): Promise<RegistrationResult>
+  requestCode(email: string, signal: AbortSignal): Promise<'sent' | 'cooldown'>
   login(credentials: Credentials, signal: AbortSignal): Promise<Session>
 }
