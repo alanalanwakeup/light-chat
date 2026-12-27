@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
-import { Avatar } from './Avatar'
+import { Avatar, Avatars } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { canMessage, textProblem } from './messages'
@@ -33,7 +33,9 @@ export function App({ client }: { client: ChatClient }) {
   }, [session])
 
   return session
-    ? <InboxView session={session} onLogout={() => { setNotice(undefined); setSession(undefined) }} />
+    ? <Avatars.Provider value={session.avatars}>
+        <InboxView session={session} onLogout={() => { setNotice(undefined); setSession(undefined) }} />
+      </Avatars.Provider>
     : <Login client={client} notice={notice} onLogin={setSession} />
 }
 

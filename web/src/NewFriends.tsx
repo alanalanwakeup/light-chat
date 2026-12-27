@@ -61,7 +61,7 @@ export function NewFriends({ list, retry, selected, choose }: {
       {list.entries.map(({ sender, linked, message, added }) => (
         <button key={sender.id} className="thread application" aria-current={sender.id === selected}
           onClick={() => choose(sender.id)}>
-          <Avatar person={sender} />
+          <Avatar person={linked ?? sender} />
           <span className="summary">
             <strong>{linked?.name ?? sender.name}</strong>
             {message && <span>{message}</span>}

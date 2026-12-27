@@ -6,7 +6,10 @@ export default defineConfig(({ mode }) => {
   const { LIGHTCHAT_GATE_PORT: port, LIGHTCHAT_FILE_PORT: filePort } = loadEnv(mode, '.', 'LIGHTCHAT_')
   const target = 'http://127.0.0.1:' + port
   const proxy = port ? {
-    ...(filePort && { '^/avatar/upload$': { target: 'http://127.0.0.1:' + filePort } }),
+    ...(filePort && {
+      '^/avatar/upload$': { target: 'http://127.0.0.1:' + filePort },
+      '^/media/get\\?file_id=avatar_[0-9a-f_]+$': { target: 'http://127.0.0.1:' + filePort },
+    }),
     '^/reset_pwd$': { target },
     '^/user_register$': { target },
     '^/user_login$': { target },

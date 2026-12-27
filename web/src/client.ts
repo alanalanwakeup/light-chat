@@ -1,3 +1,5 @@
+import type { AvatarCache } from './avatars'
+
 export interface Credentials {
   email: string
   password: string
@@ -106,6 +108,7 @@ export type ProfileEdit =
   | { avatar: { url: string, png: string }, name?: never, handle?: never, sex?: never }
 
 export interface Session {
+  readonly avatars?: AvatarCache
   uploadAvatar?(png: string): Promise<string>
   updateProfile?(edit: ProfileEdit): Promise<void>
   applications?: {

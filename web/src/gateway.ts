@@ -2,6 +2,7 @@ import {
   friendTextProblem, HandleError, AvatarAuthorizationError, normalizeHandle, profileNameProblem, accountProblem, validCodeEmail,
   type ProfileEdit, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session,
 } from './client'
+import { AvatarCache, downloadableAvatar, uploadedAvatar } from './avatars'
 import { Applications } from './applications'
 import { approvalEntries } from './history'
 import { TextChat } from './messages'
@@ -28,6 +29,7 @@ function profile(data: Body, useRemark = false): Account {
   const image = typeof data.icon === 'string' && /^:\/res\/head_([1-5])\.jpg$/.exec(data.icon)
   if (image) account.portrait = Number(image[1]) - 1
   if (useRemark) {
+    if (downloadableAvatar(data.icon)) account.avatarUrl = data.icon
     account.remark = remark
     account.publicName = name
     account.sex = data.sex === 1 || data.sex === 2 ? data.sex : 0
@@ -72,20 +74,22 @@ function nextHandleDate(data: Body) {
   if (Number.isFinite(value.getTime()) && value.toISOString().startsWith(date)) return date
 }
 
-function avatarUrl(value: unknown): value is string {
-  return typeof value === 'string' && /^media:\/\/avatar\/avatar_[0-9a-f]{32}$/.test(value)
-}
-
 const pngPrefix = 'data:image/png;base64,'
 function validPng(value: string) {
   return value.startsWith(pngPrefix + 'iVBORw0KGgo') &&
     value.length - pngPrefix.length <= 4 * Math.ceil(2 * 1024 * 1024 / 3)
 }
 
+function keepAvatar(account: Account, previous: Account) {
+  account.portrait = previous.portrait
+  account.avatarUrl = previous.avatarUrl
+  account.avatarPreview = previous.avatarPreview
+}
+
 function ownProfile(data: Body, previous?: Account): Account {
   const account: Account = { ...profile(data), sex: data.sex === 1 || data.sex === 2 ? data.sex : 0,
     nextHandleDate: nextHandleDate(data) }
-  if (avatarUrl(data.icon)) {
+  if (downloadableAvatar(data.icon)) {
     account.avatarUrl = data.icon
     if (previous?.avatarUrl === data.icon) account.avatarPreview = previous.avatarPreview
   }
@@ -115,6 +119,7 @@ class OnlineSession implements Session {
   private saving = new Map<number, Promise<void>>()
   private opening = new Map<number, Promise<number>>()
   private discovering = new Map<number, Promise<Conversation[]>>()
+  readonly avatars: AvatarCache
   readonly applications: Applications
   readonly messaging: TextChat
   account: Account
@@ -146,6 +151,7 @@ class OnlineSession implements Session {
     const info = identity(login, uid)
     this.account = info.account
     this.contacts = info.contacts
+    this.avatars = new AvatarCache(uid, () => this.ticket)
     this.applications = new Applications(uid)
     this.messaging = new TextChat(uid, body => this.channel.send(1017, body), this.closed,
       (id, body) => this.channel.request(id, body))
@@ -231,6 +237,7 @@ class OnlineSession implements Session {
       if (channel.closed.aborted) return
       this.account = info.account
       this.contacts = info.contacts
+      this.avatars.retain([this.account, ...this.contacts])
       this.attempt = 0
       this.initializeThreads(channel, items)
       this.setConnected(true)
@@ -275,6 +282,7 @@ class OnlineSession implements Session {
     this.contacts = this.friend(peer.id)
       ? this.contacts.map(person => person.id === peer.id ? peer : person)
       : [...this.contacts, peer]
+    this.avatars.retain([this.account, ...this.contacts])
     this.messaging.updatePeer(peer)
   }
 
@@ -380,7 +388,7 @@ class OnlineSession implements Session {
     const result = await post('/avatar/upload', {
       uid: this.uid, token: this.ticket, file_id: '', file_name: 'avatar.png', data: png.slice(pngPrefix.length),
     }, channel.closed)
-    if (result.error !== 0 || !avatarUrl(result.media_url) || result.media_url !== 'media://avatar/' + result.file_id ||
+    if (result.error !== 0 || !uploadedAvatar(result.media_url) || result.media_url !== 'media://avatar/' + result.file_id ||
         result.file_name !== 'avatar.png' || positive(result.file_size) > 2 * 1024 * 1024) throw new Error()
     return result.media_url
   }
@@ -390,7 +398,7 @@ class OnlineSession implements Session {
     if (!this.connected || channel.closed.aborted || this.saving.has(this.uid)) throw new Error()
     let change: ProfileEdit
     if (edit.avatar) {
-      if (!avatarUrl(edit.avatar.url) || !validPng(edit.avatar.png) || Object.keys(edit).length !== 1) throw new Error()
+      if (!uploadedAvatar(edit.avatar.url) || !validPng(edit.avatar.png) || Object.keys(edit).length !== 1) throw new Error()
       change = { avatar: edit.avatar }
     } else if (typeof edit.handle === 'string') {
       const handle = normalizeHandle(edit.handle)
@@ -425,9 +433,13 @@ class OnlineSession implements Session {
       if (change.avatar) {
         if (updated.avatarUrl !== change.avatar.url) throw new Error()
         updated.avatarPreview = change.avatar.png
+      } else if (result.icon === undefined) {
+        // 非头像修改的 1038 在帧长不足时会省略 icon。只有明确的空串才清空原图。
+        keepAvatar(updated, this.account)
       }
       if (updated.handle !== this.account.handle && !updated.nextHandleDate) throw new Error()
       this.account = updated
+      this.avatars.retain([this.account, ...this.contacts])
       for (const listener of this.listeners) listener()
     })
     return this.trackSave(this.uid, save)
@@ -442,6 +454,7 @@ class OnlineSession implements Session {
       if (channel.closed.aborted || result.uid !== this.uid || result.friend_id !== id ||
           result.error !== 0) throw new Error()
       this.contacts = this.contacts.filter(peer => peer.id !== id)
+      this.avatars.retain([this.account, ...this.contacts])
       this.messaging.removePeer(id)
     })
     return this.trackSave(id, save)
@@ -483,11 +496,13 @@ class OnlineSession implements Session {
         return false
       }
       // 1046 可能只有关系状态。缺少的字段沿用原资料，不能用备注填充公开名字。
-      this.updateFriend(profile({
-        uid: id, remark: peer.remark,
+      const updated = profile({
+        uid: id, remark: peer.remark, icon: result.icon,
         name: result.name ?? peer.publicName, lightchat_id: result.lightchat_id ?? peer.handle,
         sex: result.sex === undefined ? peer.sex : result.sex,
-      }, true))
+      }, true)
+      if (result.icon === undefined) keepAvatar(updated, peer)
+      this.updateFriend(updated)
       return true
     } catch {
       if (!channel.closed.aborted && this.friend(id) === checking) {
@@ -551,6 +566,7 @@ class OnlineSession implements Session {
     window.clearTimeout(this.retryTimer)
     this.connected = false
     this.ticket = ''
+    this.avatars.retain([])
     this.listeners.clear()
     this.applications.close()
     this.noticeListeners.clear()
