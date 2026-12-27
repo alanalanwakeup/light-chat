@@ -261,6 +261,7 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
                       (1027, {"uid": 8, "other_id": 7}), (1029, {"uid": 8, "thread_id": 9}),
                       (1039, {"uid": 8, "thread_id": 9, "last_read_message_id": 41}),
                       (1041, {"uid": 8, "friend_id": 7, "remark": "其他"}),
+                      (1043, {"uid": 8, "friend_id": 7}),
                       (1045, {"uid": 8, "friend_id": 7})]:
         check(f"拒绝伪造身份 {msg}", request(client, msg, data) == {"error": 1011})
     check("查询本人私聊列表",
@@ -545,8 +546,8 @@ def verify_approvals(db, ten, eight, seven, connect, check, sensitive, rows):
 
     check("审批不代读，旧未读保留且只统计对方发来的消息",
           unread(ten, 10, 70) == [0] and unread(ten, 10, 71) == [1] and unread(eight, 8, 71) == [2])
-    # 模拟双方关系已失效。这次换编号较大的十号通过八号的申请。
-    db.sql("UPDATE friend SET status=0 WHERE self_id=8 AND friend_id=10", "lightchat")
+    verify_delete(db, eight, ten, remark, check)
+    # 八号单方删除后，换十号通过八号原来的申请。
     prior = [(10, "旧消息"), (10, "我是 Ten"), (8, "We are friends now!")]
     reverse = approve(target=8)
     check("换方向通过仍复用原线程并保留全部旧消息", initial(reverse, {
@@ -559,6 +560,44 @@ def verify_approvals(db, ten, eight, seven, connect, check, sensitive, rows):
     check("两轮确认分别入库，不共用客户端重试标识", db.sql("""
         SELECT sender_id,recv_id,unique_id IS NULL FROM chat_message WHERE thread_id=71 ORDER BY message_id;
     """, "lightchat") == ["10\t8\t1", "10\t8\t1", "8\t10\t1", "8\t10\t1", "10\t8\t1"])
+
+
+def verify_delete(db, eight, ten, remark, check):
+    pair = {"uid": 8, "friend_id": 10}
+    history = {"thread_id": 71, "message_id": 0}
+
+    def state():
+        return db.sql("""
+            SELECT self_id,status,deleted_at IS NOT NULL,remark FROM friend
+            WHERE (self_id,friend_id) IN ((8,10),(10,8)) ORDER BY self_id;
+            SELECT user_id,last_read_message_id FROM chat_thread_read_state WHERE thread_id=71;
+        """, "lightchat")
+
+    def threads(sock, uid):
+        page = request(sock, 1025, {"uid": uid, "thread_id": 0})
+        return [row["thread_id"] for row in page.get("threads", [])] if page.get("error") == 0 else None
+
+    previous = state()
+    db.sql("""CREATE TRIGGER reject_delete BEFORE UPDATE ON friend FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("删除失败不改变关系、备注和已读", request(eight, 1043, pair) == {**pair, "error": 1014}
+          and state() == previous and 71 in threads(eight, 8))
+    db.sql("DROP TRIGGER reject_delete", "lightchat")
+    check("单方删除只更新本方及删除时间", request(eight, 1043, pair) == {**pair, "error": 0}
+          and state() == [f"8\t0\t1\t{remark}", "10\t1\t0\t八号", *previous[2:]])
+    removed = state()
+    check("重复删除与不存在的联系人均不写入", request(eight, 1043, pair) == {**pair, "error": 1017}
+          and request(eight, 1043, {"uid": 8, "friend_id": 999})["error"] == 1017 and state() == removed)
+    check("本方列表隐藏原私聊，保留方列表仍有原私聊", 71 not in threads(eight, 8) and 71 in threads(ten, 10))
+    check("本方不能再查旧私聊或移动已读，对方可读取全部历史",
+          request(eight, 1029, history) == {"error": 1011}
+          and request(eight, 1039, {"uid": 8, "thread_id": 71, "last_read_message_id": 101}) == {"error": 1011}
+          and len(request(ten, 1029, history)["chat_datas"]) == 3 and state() == removed)
+    for sock, uid, peer in [(eight, 8, 10), (ten, 10, 8)]:
+        check(f"单方向删除后 {uid} 不能建聊或发信",
+              request(sock, 1027, {"uid": uid, "other_id": peer})["error"] == 1017
+              and request(sock, 1017, {"fromuid": uid, "touid": peer, "thread_id": 71,
+                                      "text_array": [{"content": "测试"}]})["error"] == 1017)
 
 
 def verify_search(db, client, outsider, check):
