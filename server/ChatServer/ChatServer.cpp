@@ -7,6 +7,7 @@
 #include "ConfigMgr.h"
 #include "RedisMgr.h"
 #include "ChatServiceImpl.h"
+#include "ChatRpcAddress.h"
 #include <memory>
 
 using namespace std;
@@ -28,10 +29,8 @@ int main()
 		LogicSystem::GetInstance()->SetServer(chat_server);
 		chat_server->StartTimer();
 
-		const auto rpc_socket = cfg["SelfServer"]["RPCSocket"];
-		const auto server_address = rpc_socket.empty()
-			? cfg["SelfServer"]["Host"] + ":" + cfg["SelfServer"]["RPCPort"]
-			: "unix:" + rpc_socket;
+		auto self = cfg["SelfServer"];
+		const auto server_address = lightchat::ChatRpcAddress(self["Host"], self["RPCPort"], self["RPCSocket"]);
 		ChatServiceImpl service;
 		service.RegisterServer(chat_server);
 		grpc::ServerBuilder builder;

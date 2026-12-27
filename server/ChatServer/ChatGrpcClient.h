@@ -28,11 +28,9 @@ using message::KickUserRsp;
 
 class ChatConPool {
 public:
-	ChatConPool(size_t poolSize, std::string host, std::string port)
-		: poolSize_(poolSize), host_(host), port_(port), b_stop_(false) {
-		for (size_t i = 0; i < poolSize_; ++i) {
-
-			std::shared_ptr<Channel> channel = grpc::CreateChannel(host + ":" + port,
+	ChatConPool(size_t poolSize, const std::string& address) : b_stop_(false) {
+		for (size_t i = 0; i < poolSize; ++i) {
+			std::shared_ptr<Channel> channel = grpc::CreateChannel(address,
 				grpc::InsecureChannelCredentials());
 
 			connections_.push(ChatService::NewStub(channel));
@@ -80,9 +78,6 @@ public:
 
 private:
 	atomic<bool> b_stop_;
-	size_t poolSize_;
-	std::string host_;
-	std::string port_;
 	std::queue<std::unique_ptr<ChatService::Stub> > connections_;
 	std::mutex mutex_;
 	std::condition_variable cond_;

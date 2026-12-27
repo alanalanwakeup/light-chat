@@ -1,6 +1,7 @@
 #include <sstream>
 #include <vector>
 #include "ChatGrpcClient.h"
+#include "ChatRpcAddress.h"
 #include "ConfigMgr.h"
 
 ChatGrpcClient::ChatGrpcClient()
@@ -18,10 +19,12 @@ ChatGrpcClient::ChatGrpcClient()
 	}
 
 	for (auto& word : words) {
-		if (cfg[word]["Name"].empty()) {
+		auto peer = cfg[word];
+		if (peer["Name"].empty()) {
 			continue;
 		}
-		_pools[cfg[word]["Name"]] = std::make_unique<ChatConPool>(5, cfg[word]["Host"], cfg[word]["Port"]);
+		const auto address = lightchat::ChatRpcAddress(peer["Host"], peer["Port"], peer["RPCSocket"]);
+		_pools[peer["Name"]] = std::make_unique<ChatConPool>(5, address);
 	}
 
 }
