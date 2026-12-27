@@ -143,7 +143,7 @@ ErrorCodes MysqlDao::ApplyFriend(int from, int to, const std::string& message, c
 	}
 }
 
-bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit, int from) {
+bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& applyList, std::int64_t begin, int limit, int from) {
 	auto con = pool_->getConnection();
 	if (con == nullptr) {
 		return false;
@@ -158,7 +158,7 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 
 		// 单向保留的联系人仍可收到重新申请，只有双向好友才视为已通过。
 		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(
-			"select apply.from_uid, apply.descs, user.name, "
+			"select apply.id, apply.from_uid, apply.descs, user.name, "
 			"case when peer.self_id is null then apply.status else 1 end as status, "
 			"user.lightchat_id, user.sex, user.icon from friend_apply as apply "
 			"join (select from_uid, max(id) as max_id from friend_apply where to_uid = ? and id > ? "
@@ -170,7 +170,7 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 			"where apply.to_uid = ? order by apply.id ASC LIMIT ? "));
 
 		pstmt->setInt(1, touid); // 将uid替换为你要查询的uid
-		pstmt->setInt(2, begin); // 起始id
+		pstmt->setInt64(2, begin); // 起始id
 		// 登录取所有申请人，在线通知只取指定申请人，不受登录页大小限制。
 		pstmt->setInt(3, from);
 		pstmt->setInt(4, from);
@@ -185,7 +185,7 @@ bool MysqlDao::GetApplyList(int touid, std::vector<std::shared_ptr<ApplyInfo>>& 
 			auto status = res->getInt("status");
 			auto lightchat_id = res->getString("lightchat_id");
 			auto sex = res->getInt("sex");
-			auto apply_ptr = std::make_shared<ApplyInfo>(uid, name, res->getString("descs"), res->getString("icon"), lightchat_id, sex, status);
+			auto apply_ptr = std::make_shared<ApplyInfo>(uid, name, res->getString("descs"), res->getString("icon"), lightchat_id, sex, status, res->getInt64("id"));
 			applyList.push_back(apply_ptr);
 		}
 		return true;

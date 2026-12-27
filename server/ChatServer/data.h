@@ -26,10 +26,11 @@ struct SearchResult {
 
 struct ApplyInfo {
 	ApplyInfo(int uid, std::string name, std::string desc,
-		std::string icon, std::string lightchat_id, int sex, int status)
-		:_uid(uid),_name(name),_desc(desc),
+		std::string icon, std::string lightchat_id, int sex, int status, std::int64_t id = 0)
+		:_id(id),_uid(uid),_name(name),_desc(desc),
 		_icon(icon),_lightchat_id(lightchat_id),_sex(sex),_status(status){}
 
+	std::int64_t _id;
 	int _uid;
 	std::string _name;
 	std::string _desc;

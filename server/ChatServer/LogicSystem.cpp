@@ -1,5 +1,6 @@
 #include "Access.h"
 #include "HistoryPage.h"
+#include "ApplicationPage.h"
 #include "Auth.h"
 #include "LogicSystem.h"
 #include "MysqlMgr.h"
@@ -88,6 +89,9 @@ void LogicSystem::RegisterCallBacks() {
 	_fun_callbacks[ID_SEARCH_USER_REQ] = std::bind(&LogicSystem::SearchUser, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
+	_fun_callbacks[ID_LOAD_APPLICATIONS_REQ] = std::bind(&LogicSystem::LoadApplications, this,
+		placeholders::_1, placeholders::_2, placeholders::_3);
+
 	_fun_callbacks[ID_ADD_FRIEND_REQ] = std::bind(&LogicSystem::ApplyFriend, this,
 		placeholders::_1, placeholders::_2, placeholders::_3);
 
@@ -113,15 +117,25 @@ void LogicSystem::RegisterCallBacks() {
 		placeholders::_1, placeholders::_2, placeholders::_3);
 }
 
+namespace {
+std::string ApplicationPage(int uid, std::int64_t after, const Json::Value* login = nullptr) {
+	lightchat::ApplicationRows rows;
+	const bool ok = MysqlMgr::GetInstance()->GetApplyList(uid, rows, after, lightchat::kApplicationsPerPage + 1);
+	return lightchat::EncodeApplications(uid, after, ok ? &rows : nullptr, login);
+}
+}
+
 void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json::Value& root) {
 	uid = root["uid"].asInt();
 	auto token = root["token"].asString();
 
 	Json::Value  rtvalue;
-	Defer defer([this, &rtvalue, session]() {
-		std::string return_str = rtvalue.toStyledString();
-		session->Send(return_str, MSG_CHAT_LOGIN_RSP);
-		});
+	Defer defer([&rtvalue, session, uid]() {
+		// 先绑定会话再读快照，让跨节点新申请可由 1011 补上。
+		const auto reply = rtvalue["error"].asInt() == Success
+			? ApplicationPage(uid, 0, &rtvalue) : rtvalue.toStyledString();
+		session->Send(reply, MSG_CHAT_LOGIN_RSP);
+	});
 
 	//从redis获取用户token是否正确
 	std::string uid_str = std::to_string(uid);
@@ -147,23 +161,6 @@ void LogicSystem::LoginHandler(shared_ptr<CSession> session, int uid, const Json
 	rtvalue["desc"] = user_info->desc;
 	rtvalue["sex"] = user_info->sex;
 	rtvalue["icon"] = user_info->icon;
-
-	//从数据库获取申请列表
-	std::vector<std::shared_ptr<ApplyInfo>> apply_list;
-	auto b_apply = GetFriendApplyInfo(uid, apply_list);
-	if (b_apply) {
-		for (auto& apply : apply_list) {
-			Json::Value obj;
-			obj["name"] = apply->_name;
-			obj["uid"] = apply->_uid;
-			obj["icon"] = apply->_icon;
-			obj["lightchat_id"] = apply->_lightchat_id;
-			obj["sex"] = apply->_sex;
-			obj["desc"] = apply->_desc;
-			obj["status"] = apply->_status;
-			rtvalue["apply_list"].append(obj);
-		}
-	}
 
 	//获取好友列表
 	std::vector<std::shared_ptr<UserInfo>> friend_list;
@@ -372,9 +369,9 @@ bool LogicSystem::GetBaseInfo(std::string base_key, int uid, std::shared_ptr<Use
 	return true;
 }
 
-bool LogicSystem::GetFriendApplyInfo(int to_uid, std::vector<std::shared_ptr<ApplyInfo>> &list) {
-	//从mysql获取好友申请列表
-	return MysqlMgr::GetInstance()->GetApplyList(to_uid, list, 0, 10);
+void LogicSystem::LoadApplications(std::shared_ptr<CSession> session, int uid, const Json::Value& root) {
+	const auto cursor = lightchat::ApplicationCursor(root["apply_cursor"]);
+	session->Send(ApplicationPage(uid, cursor), ID_LOAD_APPLICATIONS_RSP);
 }
 
 bool LogicSystem::GetFriendList(int self_id, std::vector<std::shared_ptr<UserInfo>>& user_list) {

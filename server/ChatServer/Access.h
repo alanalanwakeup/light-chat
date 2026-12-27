@@ -2,6 +2,7 @@
 #include "const.h"
 #include <json/json.h>
 #include <functional>
+#include <cstdint>
 #include <string>
 
 struct ApplyInfo;
@@ -18,6 +19,8 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
 std::string FriendText(const std::string& input);
 // 仅供完整 LightChat ID 未命中时回退。没有有效的正数编号时返回 0。
 int SearchFallbackUid(const std::string& key);
+// 申请编号是有符号 BIGINT，线上以十进制字符串传输。非法返回 -1。
+std::int64_t ApplicationCursor(const Json::Value& field);
 ErrorCodes CheckTicket(bool found, const std::string& supplied, const std::string& stored);
 
 } // namespace lightchat

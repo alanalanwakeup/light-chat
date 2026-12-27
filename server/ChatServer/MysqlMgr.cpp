@@ -28,7 +28,7 @@ std::shared_ptr<ApplyInfo> MysqlMgr::LatestApplication(int from, int to) {
 }
 
 bool MysqlMgr::GetApplyList(int touid,
-	std::vector<std::shared_ptr<ApplyInfo>>& applyList, int begin, int limit) {
+	std::vector<std::shared_ptr<ApplyInfo>>& applyList, std::int64_t begin, int limit) {
 
 	return _dao.GetApplyList(touid, applyList, begin, limit);
 }

@@ -52,7 +52,7 @@ if(LIGHTCHAT_SERVERS)
     target_link_libraries(access_test PRIVATE lightchat_access GTest::gtest_main)
     gtest_discover_tests(access_test)
 
-    add_executable(history_page_test unit/HistoryPageTest.cpp)
+    add_executable(history_page_test unit/HistoryPageTest.cpp unit/ApplicationPageTest.cpp)
     target_link_libraries(history_page_test PRIVATE lightchat_history GTest::gtest_main)
     gtest_discover_tests(history_page_test)
 

@@ -33,7 +33,7 @@ private:
 	void DealChatTextMsg(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	void HeartBeatHandler(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	bool GetBaseInfo(std::string base_key, int uid, std::shared_ptr<UserInfo> &userinfo);
-	bool GetFriendApplyInfo(int to_uid, std::vector<std::shared_ptr<ApplyInfo>>& list);
+	void LoadApplications(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	bool GetFriendList(int self_id, std::vector<std::shared_ptr<UserInfo>> & user_list);
 	void GetUserThreadsHandler(std::shared_ptr<CSession> session, int uid, const Json::Value& root);
 	bool GetUserThreads(int64_t userId,

@@ -42,6 +42,16 @@ std::string FriendText(const std::string& input) {
     return value.find_first_of("\r\n") == std::string::npos ? value : std::string{};
 }
 
+std::int64_t ApplicationCursor(const Json::Value& field) {
+    if (!field.isString()) return -1;
+    const auto text = field.asString();
+    if (text.empty() || text.size() > 19 || text[0] == '-' || (text.size() > 1 && text[0] == '0')) return -1;
+    std::int64_t cursor = 0;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, cursor);
+    return result.ec == std::errc{} && result.ptr == end ? cursor : -1;
+}
+
 int SearchFallbackUid(const std::string& key) {
     int id = 0;
     const auto end = key.data() + key.size();
@@ -91,6 +101,8 @@ ErrorCodes Authorize(int uid, short message, const Json::Value& body, const Find
     if (message != ID_LOAD_CHAT_MSG_REQ && !body.isMember(actor)) return denied;
 
     switch (message) {
+    case ID_LOAD_APPLICATIONS_REQ:
+        return ApplicationCursor(body["apply_cursor"]) >= 0 ? Success : Error_Json;
     case ID_ADD_FRIEND_REQ:
         if (!positive("touid") || body["touid"].asInt() == uid) return UidInvalid;
         return body["applyname"].isString() && body["remark"].isString() ? Success : Error_Json;

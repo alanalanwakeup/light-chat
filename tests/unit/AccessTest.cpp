@@ -21,6 +21,21 @@ ErrorCodes Check(int uid, short message, const std::string& data) {
     return Authorize(uid, message, root, PrivatePeer);
 }
 
+TEST(Access, ApplicationPageRequiresBoundAccountAndDecimalCursor) {
+    const auto* request = R"({"uid":10,"apply_cursor":"9007199254740993"})";
+    EXPECT_EQ(Success, Check(10, 1047, request));
+    EXPECT_EQ(Success, Check(10, 1047, R"({"uid":10,"apply_cursor":"0"})"));
+    EXPECT_EQ(UidInvalid, Check(0, 1047, request));
+    EXPECT_EQ(UidInvalid, Check(8, 1047, request));
+    EXPECT_EQ(UidInvalid, Check(10, 1047, R"({"apply_cursor":"0"})"));
+    for (auto body : {R"({"uid":10})", R"({"uid":10,"apply_cursor":10})",
+                      R"({"uid":10,"apply_cursor":"-1"})", R"({"uid":10,"apply_cursor":"00"})",
+                      R"({"uid":10,"apply_cursor":"1x"})", R"({"uid":10,"apply_cursor":""})",
+                      R"({"uid":10,"apply_cursor":"9223372036854775808"})"}) {
+        EXPECT_EQ(Error_Json, Check(10, 1047, body));
+    }
+}
+
 TEST(Access, FriendNoticeOnlyIncludesPendingApplicationAndPublicFields) {
     ApplyInfo info(10, "Ten", "我是 Ten", "", "demoten", 0, 0);
     Json::Value expected;
