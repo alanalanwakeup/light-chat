@@ -42,9 +42,9 @@ python -B scripts/remote.py logs --tail 30
 四套检查均使用合成账号，核对三个进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
 
 - `auth` 用一条预置历史记录验证 HTTP 登录、节点分配、TCP 鉴权、成员权限和错误返回。拒绝写入后，消息和游标应保持不变。
-- `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。输入和预期见[单节点样本](LEGACY.md)。
+- `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。另验证历史应答只向发送方补充客户端标识，以及三条长文本按帧容量分页后仍完整。旧版输入和预期见[单节点样本](LEGACY.md)。
 - `websocket` 验证[浏览器消息映射和节点选择](WEBSOCKET.md)，使用两个 WebSocket 客户端检查确认、推送和断开清理。
-- `browser` 在两个隔离的浏览器上下文中检查 React 登录和联系人。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。
+- `browser` 在两个隔离的浏览器上下文中检查 React 登录、联系人和文本互发，延后首个 ACK 验证重试去重。刷新并重新登录后核对[历史分页和未读计数](WEB.md#历史与未读)，与 MySQL 逐条比对。断开单个浏览器连接后核对[重连和离线补拉](WEB.md#心跳与重连)。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。加上 `--check-idle` 时还会空闲 62 秒，检查两个账号的心跳和原连接。
 - 多次写入一个 TCP 帧或一次写入多个帧，操作系统仍可能重新分段。`StreamFrame` 单测在内存中遍历固定字节流的所有切分位置，并覆盖逐字节输入、合并输入、最大正文、残缺帧、非法帧头及连接隔离。真实连接另验证非法帧头触发断开。
 
 复验 Release 时，依次运行 `python -B scripts/remote.py test --config Release`、`python -B scripts/remote.py auth --config Release`、`python -B scripts/remote.py protocol --config Release` 和 `python -B scripts/remote.py websocket --config Release`。四条命令复用同一构建目录，每次集成检查都独立初始化数据。
