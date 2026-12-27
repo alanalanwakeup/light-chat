@@ -3,6 +3,8 @@ find_program(PROTOC protoc REQUIRED)
 find_program(GRPC_PLUGIN grpc_cpp_plugin REQUIRED)
 find_path(GRPC_INCLUDE grpcpp/grpcpp.h REQUIRED)
 find_path(MYSQL_INCLUDE mysql_driver.h PATH_SUFFIXES jdbc REQUIRED)
+find_path(CURL_INCLUDE curl/curl.h REQUIRED)
+find_library(CURL_LIBRARY NAMES libcurl.so REQUIRED)
 find_path(REDIS_INCLUDE hiredis.h PATH_SUFFIXES hiredis REQUIRED)
 find_path(JSON_INCLUDE json/json.h PATH_SUFFIXES jsoncpp REQUIRED)
 find_path(BOOST_INCLUDE boost/asio.hpp REQUIRED)
@@ -34,15 +36,18 @@ target_link_libraries(lightchat_redis PUBLIC lightchat_config "${hiredis_LIBRARY
 
 add_executable(GateServer GateServer/GateServer.cpp GateServer/AsioIOServicePool.cpp
     GateServer/CServer.cpp GateServer/HttpConnection.cpp GateServer/LogicSystem.cpp
-    GateServer/WebSocketBridge.cpp
+    GateServer/WebSocketBridge.cpp GateServer/VerifyGrpcClient.cpp
     GateServer/MysqlDao.cpp GateServer/MysqlMgr.cpp GateServer/StatusGrpcClient.cpp)
+add_executable(VerifyServer VerifyServer/VerifyServer.cpp VerifyServer/Mail.cpp)
+target_include_directories(VerifyServer SYSTEM PRIVATE "${CURL_INCLUDE}")
+target_link_libraries(VerifyServer PRIVATE lightchat_redis "${CURL_LIBRARY}")
 add_executable(StatusServer StatusServer/StatusServer.cpp StatusServer/RedisMgr.cpp
     StatusServer/StatusServiceImpl.cpp)
 add_executable(ChatServer ChatServer/ChatServer.cpp ChatServer/AsioIOServicePool.cpp
     ChatServer/ChatGrpcClient.cpp ChatServer/ChatServiceImpl.cpp ChatServer/CServer.cpp
     ChatServer/CSession.cpp ChatServer/LogicSystem.cpp ChatServer/MysqlDao.cpp
     ChatServer/MysqlMgr.cpp ChatServer/RedisMgr.cpp ChatServer/UserMgr.cpp ChatServer/utils.cpp)
-foreach(service GateServer StatusServer ChatServer)
+foreach(service GateServer StatusServer ChatServer VerifyServer)
     target_include_directories(${service} PRIVATE ${service})
     target_link_libraries(${service} PRIVATE lightchat_config lightchat_rpc)
 endforeach()

@@ -1,11 +1,29 @@
 #include "WebSocketBridge.h"
 #include "LogicSystem.h"
 #include "Auth.h"
+#include "Verification.h"
+#include "VerifyGrpcClient.h"
 #include "HttpConnection.h"
 #include "MysqlMgr.h"
 #include "StatusGrpcClient.h"
 
 LogicSystem::LogicSystem() {
+	RegPost("/get_varifycode", [](std::shared_ptr<HttpConnection> connection) {
+		const auto body = beast::buffers_to_string(connection->_request.body().data());
+		Json::Value request, result;
+		if (!lightchat::ParseObject(body, request) || request.size() != 1 || !request["email"].isString()
+			|| !lightchat::verification::ValidEmail(request["email"].asString())) {
+			result["error"] = Error_Json;
+		} else {
+			const auto email = request["email"].asString();
+			result["error"] = RequestEmailCode(email);
+			result["email"] = email;
+		}
+		connection->_response.set(http::field::content_type, "application/json");
+		beast::ostream(connection->_response.body()) << result.toStyledString();
+		return true;
+	});
+
 	RegPost("/user_login", [](std::shared_ptr<HttpConnection> connection) {
 		auto body_str = boost::beast::buffers_to_string(connection->_request.body().data());
 		connection->_response.set(http::field::content_type, "text/json");

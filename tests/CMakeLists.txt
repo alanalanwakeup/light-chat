@@ -48,6 +48,10 @@ if(LIGHTCHAT_SERVERS)
     target_link_libraries(chat_node_test PRIVATE GTest::gtest_main)
     gtest_discover_tests(chat_node_test)
 
+    add_executable(verification_test unit/VerificationTest.cpp)
+    target_link_libraries(verification_test PRIVATE lightchat_config GTest::gtest_main)
+    gtest_discover_tests(verification_test)
+
     add_executable(access_test unit/AccessTest.cpp)
     target_link_libraries(access_test PRIVATE lightchat_access GTest::gtest_main)
     gtest_discover_tests(access_test)
