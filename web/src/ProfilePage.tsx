@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowLeft, ChevronRight } from 'lucide-react'
 import { Avatar } from './Avatar'
+import { AvatarEditor } from './AvatarEditor'
 import { HandleError, normalizeHandle, profileNameProblem, type ProfileEdit, type Session } from './client'
 
 const titles = { name: '名字', handle: 'LightChat ID', sex: '性别' }
@@ -10,16 +11,16 @@ const sexes = ['未知', '男', '女']
 
 export function ProfilePage({ session, online, back }: PageProps) {
   const { account } = session
-  const [field, setField] = useState<Field>()
+  const [field, setField] = useState<Field | 'avatar'>()
   return (
     <section className="self-profile" aria-label="个人信息">
       <div className="profile-title">
         <button className="icon back" aria-label="返回列表" onClick={back}><ArrowLeft /></button>
         <h2>个人信息</h2>
       </div>
-      <div className="info-row portrait-row">
-        头像<Avatar person={account} />
-      </div>
+      <button className="info-row portrait-row" onClick={() => setField('avatar')}>
+        头像<Avatar person={account} /><ChevronRight aria-hidden="true" />
+      </button>
       <button className="info-row" disabled={!online} onClick={() => setField('name')}>
         名字<bdi>{account.name}</bdi><ChevronRight aria-hidden="true" />
       </button>
@@ -30,7 +31,8 @@ export function ProfilePage({ session, online, back }: PageProps) {
         性别<bdi>{sexes[account.sex ?? 0]}</bdi><ChevronRight aria-hidden="true" />
       </button>
       {!online && !field && <p role="status">正在重连，请稍后重试</p>}
-      {field && <ProfileEditor session={session} online={online} field={field} back={() => setField(undefined)} />}
+      {field === 'avatar' ? <AvatarEditor session={session} online={online} back={() => setField(undefined)} /> :
+        field && <ProfileEditor session={session} online={online} field={field} back={() => setField(undefined)} />}
     </section>
   )
 }
