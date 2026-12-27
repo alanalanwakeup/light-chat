@@ -285,12 +285,15 @@ def run_integration(root, bin_dir, log, options):
         for path in (bin_dir, root / "deps/mysql8/usr"):
             if path.resolve() != path:
                 raise RuntimeError("拒绝重定向目录")
-        scripts = {name: (root / "src" / name).read_text() for name in ("sql/schema.sql", "sql/seed.sql")}
+        full = action == "storage"
+        names = SQL_FILES if full else ("sql/schema.sql", "sql/seed.sql")
+        scripts = {name: (root / "src" / name).read_text() for name in names}
         with tempfile.TemporaryDirectory(dir=root, prefix=f".{action}-") as directory:
             db = Storage(root, Path(directory), credentials())
             with db.running(fresh=True):
-                verify_storage(db, scripts, True, False)
-                verify_services(db, bin_dir, log, options)
+                verify_storage(db, scripts, True, full, log)
+                if not full:
+                    verify_services(db, bin_dir, log, options)
         return 0
     except RuntimeError as error:
         log(f"集成测试失败 {error}")

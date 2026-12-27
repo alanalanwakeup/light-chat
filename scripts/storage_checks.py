@@ -1,7 +1,7 @@
 """在隔离实例中核对存储约定。输出只包含检查名称，不输出查询值。"""
 
 
-def verify_storage(db, scripts, fresh, full):
+def verify_storage(db, scripts, fresh, full, log=print):
     count = 0
 
     def verify(label, actual, expected):
@@ -9,7 +9,7 @@ def verify_storage(db, scripts, fresh, full):
         if actual != expected:
             raise RuntimeError(f"检查失败: {label}")
         count += 1
-        print(f"PASS {label}", flush=True)
+        log(f"PASS {label}")
 
     def create(name):
         db.sql(f"CREATE DATABASE {name} CHARACTER SET utf8mb4;")
@@ -49,14 +49,14 @@ def verify_storage(db, scripts, fresh, full):
         WHERE t.thread_id=9 ORDER BY f.self_id
     """), ["7\t9", "8\t9"])
     if not fresh:
-        print(f"复用检查通过 {count} 项，未重建或重播种")
+        log(f"复用检查通过 {count} 项，未重建或重播种")
         return
     verify("初始会话无消息且游标为零", app("""
         SELECT user_id, last_read_message_id, (SELECT COUNT(*) FROM chat_message)
         FROM chat_thread_read_state WHERE thread_id=9 ORDER BY user_id
     """), ["7\t0\t0", "8\t0\t0"])
     if not full:
-        print(f"初始化检查通过 {count} 项")
+        log(f"初始化检查通过 {count} 项")
         return
 
     def denied(label, statement, code, database="lightchat", user="root"):
@@ -137,4 +137,4 @@ def verify_storage(db, scripts, fresh, full):
         SELECT (SELECT COUNT(*) FROM user),(SELECT COUNT(*) FROM friend),
                (SELECT COUNT(*) FROM chat_thread)
     """, "lightchat_invalid"), ["0\t0\t0"])
-    print(f"隔离存储检查通过 {count} 项")
+    log(f"隔离存储检查通过 {count} 项")

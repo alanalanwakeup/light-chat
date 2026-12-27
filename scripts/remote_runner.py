@@ -111,7 +111,31 @@ def vitest_result(report, returncode, log):
     return 0 if not returncode and report.get("success") is True else TEST_FAILED
 
 
-def check_web(root, out, hashes, log, browser=None):
+def verify_suites(root, bin_dir, log, work, ports):
+    # 复用本次编译的程序和前端产物，每次调用单独初始化存储和服务。
+    cases = [
+        ("隔离存储与升级", {"action": "storage"}),
+        ("鉴权", {"action": "auth"}),
+        ("单节点协议", {"action": "protocol"}),
+        ("WebSocket 与空闲握手", {"action": "websocket", "check_idle": True}),
+        ("双节点协议", {"action": "cluster"}),
+    ]
+    for label, dual, tunnel in [("单节点直连", False, False), ("双节点直连", True, False),
+                                ("双节点 SSH 转发与空闲心跳", True, True)]:
+        case = {"action": "browser", "work": work, "two_nodes": dual, "check_idle": tunnel}
+        if tunnel:
+            case["ports"] = ports
+        cases.append(("浏览器" + label, case))
+
+    for index, (label, case) in enumerate(cases, 1):
+        log(f"验收 {index}/{len(cases)} {label}")
+        code = run_integration(root, bin_dir, log, case)
+        if code:
+            return code
+    return 0
+
+
+def check_web(root, out, hashes, log, options=None):
     # 仅复制本次同步清单中的文件，避开未受管的 .env 和 npm 配置。
     cache = root / "cache/npm"
     if cache.resolve() != cache:
@@ -133,8 +157,10 @@ def check_web(root, out, hashes, log, browser=None):
         result = stage("Vitest", command, log, cwd=work)
         report = json.loads((work / "report.json").read_bytes())
         code = vitest_result(report, result, log)
-        if not code and browser is not None:
-            return run_integration(root, out / "server", log, {**browser, "work": work})
+        if not code and options is not None:
+            if options["action"] == "verify":
+                return verify_suites(root, out / "server", log, work, options["ports"])
+            return run_integration(root, out / "server", log, {**options, "work": work})
         if not code:
             shutil.copytree(work / "dist", out / "dist")
         return code
@@ -154,7 +180,7 @@ def build_and_test(root, out, options, log, hashes):
     if stage("编译", ["cmake", "--build", str(out), "--parallel", "2"], log):
         return BUILD_FAILED
     if options["action"] == "browser":
-        return check_web(root, out, hashes, log, browser=options)
+        return check_web(root, out, hashes, log, options)
     if options["action"] == "build":
         return 0
     if options["action"] in ("auth", "protocol", "websocket", "cluster"):
@@ -168,7 +194,10 @@ def build_and_test(root, out, options, log, hashes):
             command.extend(["-R", options["filter"]])
         code = stage("CTest", command, log)
         with open(report, "rb") as stream:
-            return test_result(stream.read(), code, log)
+            result = test_result(stream.read(), code, log)
+    if result or options["action"] != "verify":
+        return result
+    return check_web(root, out, hashes, log, options)
 
 
 def run_logged(root, logs, options, hashes):

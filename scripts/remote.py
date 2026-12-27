@@ -35,6 +35,9 @@ def parse_args(argv):
             command.add_argument("--check-idle", action="store_true",
                                  help="另等 62 秒，检查网关空闲后的首次握手")
 
+    verify = commands.add_parser("verify", help="全新 Release 构建，串行验收存储、协议和浏览器")
+    verify.set_defaults(config="Release", fresh=True)
+
     web = commands.add_parser("web", help="同步并构建前端，运行 Vitest")
     web.set_defaults(config="Web", fresh=True)
     logs = commands.add_parser("logs", help="读取最近一次或指定运行的日志")
@@ -56,15 +59,18 @@ def runner_source():
 def invoke(ssh, options, hashes):
     # 参数随标准输入发送，不拼入 Shell 命令。
     code = runner_source()
-    if options["action"] in ("auth", "protocol", "websocket", "browser", "cluster"):
+    action = options["action"]
+    suites = ("protocol", "websocket", "cluster", "browser")
+    if action in (*suites, "auth", "verify"):
         for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
-    if options["action"] == "browser":
+    if action in ("browser", "verify"):
         script = Path(__file__).with_name("browser_checks.mjs").read_text(encoding="utf-8")
         code += f"BROWSER_CHECKS = {script!r}\n"
-    if options["action"] in ("protocol", "websocket", "browser", "cluster"):
-        name = options["action"] + "_checks.py"
-        code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
+    for suite in suites:
+        if action in (suite, "verify"):
+            name = suite + "_checks.py"
+            code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
     code += f"raise SystemExit(remote_main(sys.modules[__name__], {options!r}, {hashes!r}))\n"
     sys.stdout.flush()
     result = subprocess.run([*ssh, "python3 -IB -"], input=code.encode())
@@ -96,7 +102,7 @@ def main(argv):
             ssh, hashes = sync_source.connect(), None
         else:
             ssh, hashes = sync_source.run(dry_run=False)
-        if args.action == "browser" and args.tunnel:
+        if args.action == "verify" or (args.action == "browser" and args.tunnel):
             ssh, args.ports = browser_tunnel(ssh)
         code = invoke(ssh, vars(args), hashes)
         if code == 255:
