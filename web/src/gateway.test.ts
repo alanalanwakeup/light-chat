@@ -743,6 +743,28 @@ describe('在线通过通知', () => {
     session.close()
   })
 
+  it('删除后忽略重复通过通知，原连接再次通过时从头补取旧历史', async () => {
+    const { session } = await ready()
+    socket.reply(1015, notice)
+    socket.reply(1030, loaded)
+    await flush()
+    const remove = session.deleteFriend!(11)
+    socket.reply(1044, { error: 0, uid: 7, friend_id: 11 })
+    await remove
+    socket.reply(1015, notice)
+    expect(await session.conversations()).toMatchObject([{ id: 9 }])
+    const again = { ...notice, remark: '新队友', last_read_message_id: 42,
+      chat_datas: [{ ...notice.chat_datas[1], msg_id: 43 }] }
+    socket.reply(1015, again)
+    expect(socket.last()).toEqual({ id: 1029, body: { thread_id: 12, message_id: 0 } })
+    socket.reply(1030, { ...loaded, last_message_id: 43,
+      chat_datas: [...loaded.chat_datas, { ...again.chat_datas[0], unique_id: 0 }] })
+    await flush()
+    expect(await session.conversations()).toMatchObject([{ id: 9 },
+      { id: 12, peer: { name: '新队友' }, unread: 1, messages: [{ id: 41 }, { id: 42 }, { id: 43 }] }])
+    session.close()
+  })
+
   it('同一连接再次收到这对用户的新确认时复用私聊，迟到的旧通知不覆盖', async () => {
     const { session } = await ready()
     socket.reply(1015, notice)
@@ -1054,6 +1076,97 @@ describe('联系人资料', () => {
       expect(session.contacts[0]).toMatchObject({ name: '甲', publicName: '八号', sex: 2 })
       session.close()
     })
+})
+
+describe('删除联系人', () => {
+  const reply = { error: 0, uid: 7, friend_id: 8 }
+
+  it('应答前不清理，成功只移除本方指定联系人与会话，迟到的消息不能恢复入口', async () => {
+    const { session, chat } = await ready()
+    socket.reply(1019, push)
+    const timers = vi.getTimerCount()
+    expect(chat.send(9, '待确认')).toBe(true)
+    const sent = socket.last()
+    const remove = session.deleteFriend!(8)
+    expect(socket.last()).toEqual({ id: 1043, body: { uid: 7, friend_id: 8 } })
+    await expect(session.deleteFriend!(8)).rejects.toThrow()
+    await expect(session.updateRemark!(8, '改名')).rejects.toThrow()
+    const check = session.refreshFriend!(8)
+    expect((await session.conversations())[0].unread).toBe(1)
+    expect(session.contacts).toHaveLength(2)
+    socket.reply(1044, reply)
+    await remove
+    expect(await check).toBe(false)
+    expect(vi.getTimerCount()).toBe(timers)
+    socket.reply(1018, ack(sent, 42))
+    socket.reply(1019, push)
+    expect(socket.last().id).toBe(1043)
+    expect(chat.send(9, '再次发送')).toBe(false)
+    expect(session.contacts.map(person => person.id)).toEqual([10])
+    expect(await session.conversations()).toEqual([])
+    await expect(session.deleteFriend!(8)).rejects.toThrow()
+    session.close()
+  })
+
+  it('没有私聊也可删除，其他联系人和未读不变，立即可从搜索结果重新申请', async () => {
+    const { session } = await ready()
+    socket.reply(1019, push)
+    const remove = session.deleteFriend!(10)
+    socket.reply(1044, { ...reply, friend_id: 10 })
+    await remove
+    expect(session.contacts.map(person => person.id)).toEqual([8])
+    expect(await session.conversations()).toMatchObject([{ id: 9, unread: 1 }])
+    const found = session.searchUser!('demoten')
+    socket.reply(1008, { error: 0, uid: 10, lightchat_id: 'demoten', name: '十号', relation_active: false })
+    expect(await found).toMatchObject({ kind: 'stranger', user: { id: 10 } })
+    const apply = session.applyFriend!(10, '你好', '十号')
+    socket.reply(1010, { error: 0 })
+    expect(await apply).toBe('sent')
+    session.close()
+  })
+
+  it.each([{ error: 1014 }, { error: 1017 }, { uid: 10 }, { friend_id: 10 }, { error: undefined }])(
+    '失败或错投保留联系人、备注和未读 %o', async fields => {
+      const { session } = await ready()
+      socket.reply(1019, push)
+      const remove = session.deleteFriend!(8)
+      socket.reply(1044, { ...reply, ...fields })
+      await expect(remove).rejects.toThrow()
+      expect(session.contacts[0]).toMatchObject({ name: '甲', relation: 'active' })
+      expect(await session.conversations()).toMatchObject([{ id: 9, unread: 1 }])
+      session.close()
+    })
+
+  it('丢失 1044 不自动重发，重连后按新联系人和私聊快照恢复', async () => {
+    const { session } = await ready()
+    const remove = session.deleteFriend!(8)
+    socket.onclose!()
+    await expect(remove).rejects.toThrow()
+    expect(session.contacts[0].id).toBe(8)
+    await vi.advanceTimersByTimeAsync(1000)
+    socket.open()
+    socket.reply(1006, { ...login, friend_list: login.friend_list.slice(1) })
+    await flush()
+    socket.reply(1026, { ...page, threads: [] })
+    await flush()
+    expect(session.contacts.map(person => person.id)).toEqual([10])
+    expect(await session.conversations()).toEqual([])
+    expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame).id)).toEqual([1005, 1025])
+    session.close()
+  })
+
+  it('拒绝自己、陌生人、关系失效和已离线的操作', async () => {
+    const { session } = await ready()
+    for (const id of [7, 99]) await expect(session.deleteFriend!(id)).rejects.toThrow()
+    const refresh = session.refreshFriend!(8)
+    socket.reply(1046, { ...reply, relation_active: false })
+    await refresh
+    await expect(session.deleteFriend!(8)).rejects.toThrow()
+    socket.onclose!()
+    await expect(session.deleteFriend!(10)).rejects.toThrow()
+    expect(socket.last().id).toBe(1045)
+    session.close()
+  })
 })
 
 describe('修改好友备注', () => {

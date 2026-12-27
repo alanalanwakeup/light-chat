@@ -296,7 +296,7 @@ class OnlineSession implements Session {
     }
   }
 
-  // 审批和修改备注都会更新本方的联系人，关系查询必须等这次保存结束。
+  // 审批、删除和修改备注都会更新本方的联系人，关系查询必须等写入结束。
   private async trackSave(id: number, save: Promise<void>) {
     this.saving.set(id, save)
     try {
@@ -340,6 +340,20 @@ class OnlineSession implements Session {
     this.notices = this.notices.filter(item => item.sender.id !== id)
     this.applications.markAdded(id, confirmation)
     for (const listener of this.noticeListeners) listener()
+  }
+
+  async deleteFriend(id: number) {
+    const channel = this.channel
+    if (!this.connected || channel.closed.aborted || !this.messaging.current || this.saving.has(id) ||
+        id === this.uid || this.friend(id)?.relation !== 'active') throw new Error()
+
+    const save = channel.request(1043, { uid: this.uid, friend_id: id }).then(result => {
+      if (channel.closed.aborted || result.uid !== this.uid || result.friend_id !== id ||
+          result.error !== 0) throw new Error()
+      this.contacts = this.contacts.filter(peer => peer.id !== id)
+      this.messaging.removePeer(id)
+    })
+    return this.trackSave(id, save)
   }
 
   async updateRemark(id: number, value: string) {

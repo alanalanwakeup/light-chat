@@ -912,6 +912,97 @@ describe('联系人资料', () => {
   })
 })
 
+describe('删除联系人', () => {
+  async function prepare() {
+    const { user, session, enter, client } = setup()
+    const current = session()
+    const remove = vi.fn<NonNullable<Session['deleteFriend']>>()
+    const messaging = new TextChat(account.id, vi.fn(), current.closed)
+    messaging.initialize([{ ...threads[0], unread: 2 }, { ...threads[1], unread: 1 }])
+    current.messaging = messaging
+    current.deleteFriend = remove
+    client.login.mockResolvedValueOnce(current)
+    await enter()
+    await user.type(await screen.findByLabelText('消息草稿'), '待删除')
+    await user.click(button(/Lin/))
+    await user.type(draft(), '保留')
+    await user.click(button('联系人'))
+    await user.click(button('联系人分组'))
+    await user.click(button(/朋友甲/))
+    await user.click(button('更多操作'))
+    await user.click(button('删除联系人'))
+    const dialog = screen.getByRole('dialog', { name: '删除联系人' })
+    return { user, dialog, current, messaging, remove }
+  }
+
+  it('确认框默认取消，按 Enter 不会删除或丢失草稿', async () => {
+    const { user, dialog, remove } = await prepare()
+    expect(dialog).toHaveTextContent('将联系人“朋友甲”删除，同时隐藏与该联系人的私聊入口。')
+    expect(button('取消')).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(remove).not.toHaveBeenCalled()
+    await user.click(button('会话'))
+    expect(button(/朋友甲/)).toHaveTextContent('待删除')
+    expect(screen.getByLabelText('2 条未读')).toBeInTheDocument()
+  })
+
+  it('失败后保留资料可重试，等待期间不可重复提交，成功后只清理对应会话和草稿', async () => {
+    const { user, dialog, current, messaging, remove } = await prepare()
+    const request = deferred<void>()
+    remove.mockRejectedValueOnce(new Error()).mockImplementationOnce(async id => {
+      await request.promise
+      current.contacts = current.contacts.filter(person => person.id !== id)
+      messaging.initialize([threads[1]])
+    })
+    await user.click(button('确定'))
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('删除联系人失败，请稍后重试')
+    expect(button(/朋友甲/)).toBeInTheDocument()
+    await user.click(button('确定'))
+    expect(button('删除中…')).toBeDisabled()
+    expect(button('取消')).toBeDisabled()
+    expect(remove.mock.calls).toEqual([[1], [1]])
+    await act(async () => request.resolve())
+    expect(screen.getByText('已删除联系人')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '联系人资料' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /朋友甲/ })).not.toBeInTheDocument()
+    await user.click(button('会话'))
+    expect(draft()).toHaveValue('保留')
+    act(() => messaging.addThread(threads[0]))
+    await user.click(button(/朋友甲/))
+    expect(draft()).toHaveValue('')
+  })
+
+  it('重连快照已不含删除的联系人时退出资料，复用原私聊也不恢复本方旧草稿', async () => {
+    const { user, current, messaging, remove } = await prepare()
+    remove.mockRejectedValueOnce(new Error())
+    await user.click(button('确定'))
+    act(() => {
+      current.contacts = current.contacts.slice(1)
+      messaging.initialize([threads[1]])
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: '联系人资料' })).not.toBeInTheDocument()
+    await user.click(button('会话'))
+    expect(draft()).toHaveValue('保留')
+    act(() => messaging.addThread(threads[0]))
+    await user.click(button(/朋友甲/))
+    expect(draft()).toHaveValue('')
+  })
+
+  it('关系失效时不能继续确认', async () => {
+    const { dialog, current, messaging, remove } = await prepare()
+    act(() => {
+      const peer = { ...threads[0].peer, relation: 'inactive' as const }
+      current.contacts = [peer]
+      messaging.updatePeer(peer)
+    })
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('好友关系已失效')
+    expect(button('确定')).toBeDisabled()
+    expect(remove).not.toHaveBeenCalled()
+  })
+})
+
 describe('修改好友备注', () => {
   async function openEditor(remark = '同桌') {
     const { client, session, user, enter } = setup()

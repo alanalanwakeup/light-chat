@@ -8,7 +8,7 @@ import { ComposerTools, Sidebar } from './Tools'
 import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
 import { FriendRequest } from './FriendRequest'
 import { UserSearch } from './UserSearch'
-import { RemarkMenu } from './RemarkMenu'
+import { ContactMenu } from './ContactMenu'
 
 export function App({ client }: { client: ChatClient }) {
   const [session, setSession] = useState<Session>()
@@ -72,7 +72,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const [attempt, setAttempt] = useState(0)
   const [directory, setDirectory] = useState(false)
   const [query, setQuery] = useState('')
-  const [selection, setSelected] = useState<number | { application: number }>()
+  const [choice, setSelected] = useState<number | { application: number } | 'deleted'>()
+  const selection = choice === 'deleted' ? undefined : choice
   const selected = typeof selection === 'number' ? selection : undefined
   const applicantId = typeof selection === 'object' ? selection.application : undefined
   const [expanded, setExpanded] = useState(false)
@@ -85,7 +86,20 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
 
   useEffect(() => {
     let current = true
-    const update = (items: readonly Conversation[]) => setList({ status: 'ready', items })
+    const update = (items: readonly Conversation[]) => {
+      setList({ status: 'ready', items })
+      // 1044 可能在断线时丢失，重连快照同样要清理已隐藏私聊的草稿。
+      setDrafts(previous => {
+        const ids = Object.keys(previous)
+        if (!ids.length) return previous
+        const present = new Set(items.map(item => item.id))
+        const removed = ids.map(Number).filter(id => !present.has(id))
+        if (!removed.length) return previous
+        const remaining = { ...previous }
+        for (const id of removed) delete remaining[id]
+        return remaining
+      })
+    }
     setList({ status: 'loading' })
     // 首次加载途中断网时，订阅仍能接到重连后的列表。
     const unsubscribe = session.messaging?.subscribe(update)
@@ -102,8 +116,9 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const filtered = items.filter(item => matches(item.peer))
   const active = filtered.find(item => item.id === selected) ?? filtered[0]
   const showPeople = expanded || !!query.trim()
+  const defaultPerson = showPeople && choice === undefined ? people[0] : undefined
   const person = applicantId !== undefined ? application?.linked :
-    people.find(contact => contact.id === selected) ?? (showPeople ? people[0] : undefined)
+    selected !== undefined ? people.find(contact => contact.id === selected) : defaultPerson
   const related = items.find(item => item.peer.id === person?.id)
   const label = directory ? '联系人' : '会话'
   // 搜索区会展示远程结果，避免同时给出本地列表的空状态。
@@ -115,9 +130,13 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const peerId = directory ? person?.id : active?.peer.id
 
   useLayoutEffect(() => {
-    // 快照已不包含当前申请时，窄屏也要能回到列表。
+    // 重新登录时，原联系人或申请可能已经不在列表中。窄屏也要退出详情。
+    if (directory && selected !== undefined && !contacts.some(peer => peer.id === selected)) {
+      setQuery('')
+      setSelected('deleted')
+    }
     if (applicantId !== undefined && applications.state === 'ready' && !application) setSelected(undefined)
-  }, [applicantId, application, applications.state])
+  }, [directory, selected, contacts, applicantId, application, applications.state])
 
   useLayoutEffect(() => {
     setOpening(undefined)
@@ -161,6 +180,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
         <UserSearch session={session} label={label} query={query} selected={selected}
           ready={online && list.status === 'ready'} change={search} enterChat={id => switchList(false, id)} />
         {!narrowDetail && notice}
+        {choice === 'deleted' && <div className="deleted-contact" role="status">已删除联系人</div>}
         <div className="threads">
           {directory && !query.trim() && (
             <>
@@ -234,8 +254,12 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
           </header>
           <div className="profile">
             <ContactIdentity person={person}>
-              {session.updateRemark && <RemarkMenu key={person.id} person={person} online={online}
-                save={value => session.updateRemark!(person.id, value)}
+              {(session.updateRemark || session.deleteFriend) && <ContactMenu key={person.id} person={person}
+                session={session} online={online && list.status === 'ready'}
+                onDeleted={() => {
+                  setQuery('')
+                  setSelected('deleted')
+                }}
                 onSaved={() => {
                   // 新备注可能不再匹配原来的搜索，保留正在查看的联系人。
                   if (query) switchList(true, person.id)

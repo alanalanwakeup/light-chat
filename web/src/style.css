@@ -231,6 +231,7 @@ aside { background: #f7f7f8; }
 @media (max-width: 700px) {
   .friend-request input { font-size: 16px; }
 }
+.deleted-contact { padding: 8px; text-align: center; font-size: 13px; color: #666; }
 .threads, .history { flex: 1; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #adaaa9 transparent; }
 .inbox:has(.reconnecting) .threads { padding-top: 30px; }
 .thread {
@@ -381,7 +382,9 @@ time { flex: none; color: #888; font-size: 12px; }
 .remark h4 { margin: 0 0 16px; font-size: 16px; font-weight: 500; }
 .remark input { margin-top: 6px; padding: 6px 8px; border: 1px solid #ccc; font-size: 16px; }
 .remark p { margin-top: 6px; font-size: 13px; }
-.remark form > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.remark #delete-message { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.remark button.delete[type="submit"] { background: #ededed; color: #c12626; }
+.remark .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; }
 .remark button { min-width: 76px; padding: 6px 10px; border-radius: 3px; background: #ededed; }
 .remark button[type="submit"] { background: #07c160; color: white; }
 .remark button:hover:enabled { filter: brightness(.95); }

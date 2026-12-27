@@ -123,6 +123,24 @@ export class TextChat implements Messaging {
     void this.drain()
   }
 
+  removePeer(peerId: number) {
+    if (!this.threads) return
+    const thread = this.threads.find(item => item.peer.id === peerId)
+    if (thread) {
+      for (const message of thread.messages) {
+        if (typeof message.id !== 'string') continue
+        window.clearTimeout(this.timers.get(message.id))
+        this.timers.delete(message.id)
+      }
+      if (thread.id === this.active) this.view()
+      this.positions.delete(thread.id)
+      this.prefetch.delete(thread.id)
+    }
+    // 尚未建聊的联系人也要触发列表刷新。
+    this.threads = this.threads.filter(item => item !== thread)
+    for (const listener of this.listeners) listener(this.threads)
+  }
+
   updatePeer(peer: Account) {
     if (!this.threads) return
     this.threads = this.threads.map(thread => {
@@ -192,7 +210,8 @@ export class TextChat implements Messaging {
           if (loading) {
             const reply = await this.query(1029, { thread_id: id, message_id: position.cursor })
             const current = this.find(id)
-            if (!current || !this.online) return
+            if (!this.online) return
+            if (!current || this.positions.get(id) !== position) continue
             const page = historyPage(reply, thread, this.uid, position.cursor)
             position.cursor = page.last
             if (!page.more) this.prefetch.delete(id)
@@ -209,7 +228,8 @@ export class TextChat implements Messaging {
             if (reply.error !== 0 || reply.uid !== this.uid || reply.thread_id !== id ||
                 reply.last_read_message_id !== through) throw new Error()
             const current = this.find(id)
-            if (!current || !this.online) return
+            if (!this.online) return
+            if (!current || this.positions.get(id) !== position) continue
             position.covered = Math.max(position.covered, through)
             const unread = current.messages.filter(m => !m.mine && m.id > position.covered).length
             this.publish(current, { unread })
@@ -217,6 +237,7 @@ export class TextChat implements Messaging {
           }
         } catch {
           if (!this.online) return
+          if (this.positions.get(id) !== position) continue
           const current = this.find(id)
           if (current) this.publish(current, { sync: loading ? 'error' : 'readError' })
           this.prefetch.delete(id)

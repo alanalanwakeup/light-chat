@@ -91,6 +91,7 @@ export interface Session {
   approveFriend?(id: number, remark: string): Promise<void>
   applyFriend?(id: number, message: string, remark: string): Promise<'sent' | 'friends'>
   searchUser?(key: string): Promise<SearchResult>
+  deleteFriend?(friendId: number): Promise<void>
   updateRemark?(friendId: number, remark: string): Promise<void>
   refreshFriend?(friendId: number): Promise<boolean>
   openChat?(friendId: number): Promise<number>
