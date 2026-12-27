@@ -35,6 +35,7 @@ enum ErrorCodes {
 	PasswdInvalid = 1009,   //密码更新失败
 	TokenInvalid = 1010,   //Token失效
 	UidInvalid = 1011,  //uid无效
+	RegistrationFailed = 1012, // 注册服务或存储异常
 };
 
 // Defer类

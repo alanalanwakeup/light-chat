@@ -1,4 +1,3 @@
-#include "Auth.h"
 #include "MysqlDao.h"
 #include "ConfigMgr.h"
 MysqlDao::MysqlDao() : pool_(std::make_unique<MySqlPool>(5)) {}
@@ -25,7 +24,7 @@ bool MysqlDao::CheckPwd(const std::string& email, const std::string& pwd, UserIn
 
 		// 执行查询
 		std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
-		if (!res->next() || !lightchat::Matches(pwd, res->getString("pwd"))) {
+		if (!res->next() || !lightchat::CheckPassword(pwd, res->getString("pwd"))) {
 			return false;
 		}
 		userInfo.name = res->getString("name");
@@ -39,4 +38,50 @@ bool MysqlDao::CheckPwd(const std::string& email, const std::string& pwd, UserIn
 			<< ", SQLState: " << e.getSQLState() << std::endl;
 		return false;
 	}
+}
+
+ErrorCodes MysqlDao::Register(const lightchat::Registration& input, UserInfo& user) {
+    const auto hash = lightchat::HashPassword(input.password);
+    if (hash.empty()) return RegistrationFailed;
+    auto db = pool_->getConnection();
+    if (!db) return RegistrationFailed;
+    Defer release([&] { pool_->returnConnection(std::move(db)); });
+    try {
+        static thread_local std::mt19937 generator(std::random_device{}());
+        db->setAutoCommit(false);
+        std::unique_ptr<sql::PreparedStatement> insert(db->prepareStatement(
+            "INSERT INTO user (name, lightchat_id, email, pwd, sex, icon, `desc`) "
+            "VALUES (?, ?, ?, ?, 0, ?, '')"));
+        insert->setString(1, input.name);
+        insert->setString(3, input.email);
+        insert->setString(4, hash);
+        insert->setString(5, input.icon);
+        for (int attempt = 0; attempt < 16; ++attempt) {
+            const auto id = lightchat::InitialHandle(generator);
+            insert->setString(2, id);
+            try {
+                if (insert->executeUpdate() != 1) return RegistrationFailed;
+            } catch (const sql::SQLException& error) {
+                if (error.getErrorCode() != 1062) throw;
+                // 由唯一索引裁定并发冲突。区分重复邮箱和随机 ID 碰撞。
+                db->rollback();
+                std::unique_ptr<sql::PreparedStatement> find(db->prepareStatement(
+                    "SELECT 1 FROM user WHERE email = ?"));
+                find->setString(1, input.email);
+                std::unique_ptr<sql::ResultSet> existing(find->executeQuery());
+                if (existing->next()) return UserExist;
+                continue;
+            }
+            std::unique_ptr<sql::Statement> query(db->createStatement());
+            std::unique_ptr<sql::ResultSet> row(query->executeQuery("SELECT LAST_INSERT_ID()"));
+            if (!row->next() || row->getInt(1) <= 0) return RegistrationFailed;
+            user = {input.name, row->getInt(1), input.email, id};
+            db->commit();
+            return Success;
+        }
+    } catch (const sql::SQLException& error) {
+        std::cerr << "Registration SQL error " << error.getErrorCode() << std::endl;
+    }
+    // 连接归还时统一回滚未提交的事务并恢复自动提交。
+    return RegistrationFailed;
 }

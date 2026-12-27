@@ -24,6 +24,31 @@ LogicSystem::LogicSystem() {
 		return true;
 	});
 
+    RegPost("/user_register", [](std::shared_ptr<HttpConnection> connection) {
+        const auto body = beast::buffers_to_string(connection->_request.body().data());
+        Json::Value request, result;
+        lightchat::Registration input;
+        auto error = lightchat::ParseObject(body, request)
+            ? lightchat::ReadRegistration(request, input) : Error_Json;
+        if (error == Success) {
+            UserInfo user{};
+            error = lightchat::WithEmailCode(input.email, input.code, [&] {
+                return MysqlMgr::GetInstance()->Register(input, user);
+            });
+            if (error == Success) {
+                result["uid"] = user.uid;
+                result["name"] = user.name;
+                result["email"] = user.email;
+                result["lightchat_id"] = user.lightchat_id;
+                result["icon"] = input.icon;
+            }
+        }
+        result["error"] = error;
+        connection->_response.set(http::field::content_type, "application/json");
+        beast::ostream(connection->_response.body()) << result.toStyledString();
+        return true;
+    });
+
 	RegPost("/user_login", [](std::shared_ptr<HttpConnection> connection) {
 		auto body_str = boost::beast::buffers_to_string(connection->_request.body().data());
 		connection->_response.set(http::field::content_type, "text/json");
