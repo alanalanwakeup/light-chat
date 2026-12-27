@@ -22,7 +22,7 @@ python -B scripts/sync_source.py
 | 路径 | 允许的直接子文件 |
 | --- | --- |
 | 仓库根目录、`server/` | `CMakeLists.txt` |
-| `server/GateServer/`、`server/StatusServer/`、`server/ChatServer/`、`server/common/`、`tests/`、`tests/unit/` | `.cpp`、`.h`、`CMakeLists.txt` |
+| `server/GateServer/`、`server/VerifyServer/`、`server/StatusServer/`、`server/ChatServer/`、`server/common/`、`tests/`、`tests/unit/` | `.cpp`、`.h`、`CMakeLists.txt` |
 | `proto/` | `.proto`、`CMakeLists.txt` |
 | `tests/fixtures/` | `tcp_frames.json`、`legacy.sql` |
 | `sql/` | `schema.sql`、`seed.sql`、`upgrade.sql` |

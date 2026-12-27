@@ -48,7 +48,7 @@ class SyncTests(unittest.TestCase):
     def test_development_paths(self):
         for name in ("CMakeLists.txt", "proto/message.proto", "tests/fixtures/tcp_frames.json",
                      "sql/schema.sql", "sql/upgrade.sql", "sql/seed.sql", "tests/fixtures/legacy.sql",
-                     "server/ChatServer/NewFile.cpp", "server/common/ConfigMgr.h",
+                     "server/VerifyServer/Mail.cpp", "server/ChatServer/NewFile.cpp", "server/common/ConfigMgr.h",
                      "tests/unit/frame_test.cpp", "server/GateServer/CMakeLists.txt"):
             with self.subTest(name=name):
                 self.assertTrue(receiver.allowed(name))
@@ -56,7 +56,7 @@ class SyncTests(unittest.TestCase):
     def test_exclusions(self):
         for name in (".git/config", ".codex/hooks.json", "AGENTS.md", "docs/PROGRESS.md",
                      "sql/dump.sql", "sql/local.sql", "sql/data.sql", "tests/fixtures/private.sql",
-                     "docs/ROADMAP.md", "server/ChatServer/config.ini", ".env", "test.pem",
+                     "docs/ROADMAP.md", "server/ChatServer/config.ini", "server/VerifyServer/config.ini", ".env", "test.pem",
                      "server/common/secrets.h", "server/common/config_local.h",
                      "server/common/id_ed25519.h", "server/common/credentials.cpp",
                      "server/ChatServer/.env.h", "proto/message.pb.h", "tests/data.json",
