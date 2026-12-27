@@ -1076,6 +1076,130 @@ async function verifyAvatarDownloads(left, right, profiles) {
   step(88)
 }
 
+async function verifyAttachments(page) {
+  const search = page.getByLabel('搜索会话')
+  await search.fill('同事')
+  await click(page, /同事/)
+  const draft = page.getByLabel('消息草稿')
+  const list = page.getByRole('list', { name: '附件预览' })
+  const count = () => list.getByRole('listitem').count()
+  const choose = async files => {
+    const picker = page.waitForEvent('filechooser')
+    await click(page, '添加附件')
+    const chooser = await picker
+    assert(chooser.isMultiple())
+    await chooser.setFiles(files)
+  }
+  const requests = []
+  function observe(request) {
+    if (new URL(request.url()).pathname.startsWith('/file/')) requests.push(request.method())
+  }
+  page.on('request', observe)
+  const text = '先看这两张图，记录在文件里。'
+  await visible(page.getByRole('log').getByText('收到回复', { exact: true }))
+  const before = await page.getByRole('log').locator('p').allTextContents()
+  await draft.fill(text)
+  await draft.evaluate(el => el.setSelectionRange(1, 3))
+  const images = await page.evaluate(() => [[300, 150], [100, 200]].map(([w, h], index) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = index ? '#254c60' : '#bce1e6'
+    ctx.fillRect(0, 0, w, h)
+    ctx.fillStyle = index ? '#f1ce90' : '#fff5bb'
+    ctx.beginPath()
+    ctx.arc(w * 0.64, h * 0.3, w * 0.11, 0, 2 * Math.PI)
+    ctx.fill()
+    ctx.fillStyle = index ? '#699b8d' : '#4a8989'
+    ctx.beginPath()
+    ctx.moveTo(0, h)
+    ctx.lineTo(w * 0.27, h * 0.31)
+    ctx.lineTo(w, h * 0.78)
+    ctx.lineTo(w, h)
+    ctx.fill()
+    ctx.fillStyle = index ? '#c4d9b4' : '#69b6bf'
+    ctx.fillRect(0, h * 0.72, w, h)
+    return canvas.toDataURL(index ? 'image/jpeg' : 'image/png').split(',')[1]
+  }))
+  const note = { name: '记录.txt', mimeType: 'text/plain', buffer: Buffer.alloc(1536, 65) }
+  await choose([
+    { name: '湖面.PNG', mimeType: 'image/png', buffer: Buffer.from(images[0], 'base64') }, note,
+    { name: '封面.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(images[1], 'base64') },
+  ])
+  await visible(list)
+  assert.deepEqual(await list.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
+    ['移除附件 湖面.PNG', '移除附件 记录.txt', '移除附件 封面.jpg'])
+  const sizes = () => list.locator('img').evaluateAll(nodes => Promise.all(nodes.map(async img => {
+    await img.decode()
+    return [img.width, img.height]
+  })))
+  await visible(list.getByAltText('封面.jpg'))
+  assert.deepEqual(await sizes(), [[120, 60], [40, 80]])
+  await visible(list.getByText('1.50 KB'))
+  assert(await draft.evaluate(el => document.activeElement === el && el.selectionStart === 1 && el.selectionEnd === 3))
+  await choose([])
+  assert.equal(await count(), 3)
+  assert.equal(await draft.inputValue(), text)
+  assert(await button(page, '发送消息').isDisabled())
+  await draft.press('Enter')
+  assert.equal(await draft.inputValue(), text)
+  await shot(page, 'attachments')
+  step(89)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await shot(page, 'mobile-attachments')
+  await click(page, '返回会话列表')
+  await search.fill('')
+  await click(page, /同桌 🌙/)
+  assert.equal(await list.count(), 0)
+  assert.equal(await draft.inputValue(), '')
+  await click(page, '返回会话列表')
+  await click(page, /同事/)
+  await visible(list.getByAltText('封面.jpg'))
+  assert.deepEqual(await sizes(), [[120, 60], [40, 80]])
+  assert.equal(await draft.inputValue(), text)
+  await click(list, '移除附件 记录.txt')
+  await choose([note])
+  assert.equal(await count(), 3)
+  step(90)
+
+  await draft.evaluate(input => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.setData('text/plain', 'file:///D:/外部地址.txt')
+    input.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }))
+  })
+  assert.equal(await count(), 3)
+  assert.equal(await draft.inputValue(), text)
+  await draft.evaluate(input => {
+    const dataTransfer = new DataTransfer()
+    dataTransfer.items.add(new File([], '空.txt'))
+    dataTransfer.items.add(new File(['x'], '坏图.png', { type: 'image/png' }))
+    dataTransfer.items.add(new File(['sample'], '很长的名称'.repeat(12) + '.csv'))
+    for (const type of ['dragover', 'drop']) {
+      input.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }))
+    }
+  })
+  await visible(page.getByText('不能添加空文件'))
+  await visible(list.getByText('坏图.png'))
+  assert.equal(await count(), 5)
+  assert(await list.evaluate(el => el.scrollWidth > el.clientWidth && document.body.scrollWidth <= innerWidth))
+  await click(list, /移除附件 很长的名称/)
+  await click(list, '移除附件 坏图.png')
+  await click(list, '移除附件 封面.jpg')
+  await click(list, '移除附件 湖面.PNG')
+  await click(list, '移除附件 记录.txt')
+  assert.equal(await list.count(), 0)
+  assert.equal(await draft.inputValue(), text)
+  assert(await button(page, '发送消息').isEnabled())
+  assert.deepEqual(await page.getByRole('log').locator('p').allTextContents(), before)
+  assert.deepEqual(requests, [])
+  page.off('request', observe)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  verifyRoutes()
+  step(91)
+}
+
 async function verifyRegistration(page, other) {
   await Promise.all([page.reload(), other.reload()])
   for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
@@ -1718,11 +1842,12 @@ async function check(browser) {
   await verifyReadd(left, right, requests, approvals, accepted)
   await verifyOwnProfile(left, right, profiles)
   await verifyAvatarDownloads(left, right, profiles)
+  await verifyAttachments(left)
   const registered = await verifyRegistration(left, right)
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
   assert.equal(errors, 0)
-  step(89)
+  step(92)
 }
 
 let browser
