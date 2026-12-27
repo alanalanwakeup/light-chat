@@ -221,7 +221,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
           </header>
           <div className="profile">
             <ContactIdentity person={applicantProfile(application)} />
-            <ApplicationDetails item={application} />
+            <ApplicationDetails key={application.sender.id} item={application} session={session}
+              ready={online && applications.state === 'ready' && list.status === 'ready'} />
           </div>
         </section>
       ) : directory && person ? (

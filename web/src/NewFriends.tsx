@@ -1,6 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Avatar } from './Avatar'
+import { FriendDialog } from './FriendRequest'
 import type { Account, ApplicationList, FriendApplication, Session } from './client'
 import { ApplicationBadge } from './Tools'
 
@@ -74,17 +75,25 @@ export function NewFriends({ list, retry, selected, choose }: {
 
 export function applicantProfile({ sender, contact }: ApplicationItem) {
   const remark = contact?.remark?.trim()
-  return remark ? { ...sender, publicName: sender.name, name: remark } : sender
+  return { ...sender, publicName: remark ? sender.publicName ?? sender.name : undefined, name: remark || sender.name }
 }
 
-export function ApplicationDetails({ item }: { item: ApplicationItem }) {
+export function ApplicationDetails({ item, session, ready }: {
+  item: ApplicationItem
+  session: Session
+  ready: boolean
+}) {
   return (
     <>
       <dl className="apply-details">
         <dt>验证消息</dt><dd>{item.message || '请求添加你为好友'}</dd>
         <dt>来源</dt><dd>好友验证</dd>
       </dl>
-      <div className="apply-status" data-added={item.added}>{item.added ? '已添加' : '等待验证'}</div>
+      {!item.added && session.approveFriend ? (
+        <FriendDialog user={item.sender} ready={ready} send={name => session.approveFriend!(item.sender.id, name)} />
+      ) : (
+        <div className="apply-status" data-added={item.added}>{item.added ? '已添加' : '等待验证'}</div>
+      )}
     </>
   )
 }
