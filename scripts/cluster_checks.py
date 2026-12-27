@@ -27,6 +27,7 @@ def verify_cluster(db, connect, ticket, check, marker):
               reply.get("error") == 0 and reply.get("uid") == uid
               and db.redis(f"GET uip_{uid}\nEXISTS usession_{uid}") == [node, "1"])
         clients[uid], tickets[uid] = sock, auth
+        return reply
 
     def replace(uid, old_node, new_node):
         old, previous = clients[uid], tickets[uid]
@@ -115,8 +116,32 @@ def verify_cluster(db, connect, ticket, check, marker):
     # 此时同负载轮到 B。若漏计 A 上的重连，StatusServer 会再次选 A。
     login(10, "node_b")
     check("第三个账号按轮转分配，原连接未漏计", db.redis(counts) == ["1", "2"])
+    for desc in ("我是 Ten", "第二次"):
+        body = {"uid": 10, "touid": 8, "applyname": desc, "remark": marker}
+        check("跨节点申请确认", request(clients[10], 1009, body) == {"error": 0})
+        check("跨节点通知只含公开资料和最新验证消息", response(clients[8], 1011) == {
+            "error": 0, "applyuid": 10, "name": "Ten", "desc": desc,
+            "lightchat_id": "demoten", "sex": 0, "icon": "",
+        })
     clients.pop(10).close()
     wait_for("第三个账号退出不影响私聊双方", f"EXISTS uip_10 usession_10\n{counts}", ["0", "1", "1"])
+    # 先模拟正常离线，再模拟残留路由指向没有目标会话的 B。心跳保证推送尝试已经结束。
+    for stale, desc in [(False, "离线申请"), (True, "更新申请")]:
+        if stale:
+            db.redis("SET uip_10 node_b")
+        body = {"uid": 8, "touid": 10, "applyname": desc, "remark": marker}
+        check("离线或推送失败仍确认申请", request(clients[8], 1009, body) == {"error": 0})
+        check("节点继续响应且已保存最新申请",
+              request(clients[8], 1023, {"fromuid": 8}) == {"error": 0}
+              and db.sql("SELECT descs FROM friend_apply WHERE from_uid=8 AND to_uid=10 AND status=0",
+                         "lightchat") == [desc])
+    db.redis("DEL uip_10")
+    entries = login(10, "node_b", reconnect=True).get("apply_list", [])
+    check("推送失败后重新登录只取最新申请且不含私人备注", len(entries) == 1
+          and entries[0]["uid"] == 8 and entries[0]["desc"] == "更新申请"
+          and entries[0]["status"] == 0 and "remark" not in entries[0] and "request_remark" not in entries[0])
+    clients.pop(10).close()
+    wait_for("重新登录后退出释放路由", f"EXISTS uip_10 usession_10\n{counts}", ["0", "1", "1"])
     send(44, 7, 8)
     send(45, 8, 7)
     history(7, 0)

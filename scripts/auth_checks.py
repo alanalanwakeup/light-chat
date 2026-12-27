@@ -276,6 +276,7 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
     check("非好友不返回资料", request(outsider, 1045, {"uid": 10, "friend_id": 8})
           == {"error": 0, "uid": 10, "friend_id": 8, "relation_active": False})
     verify_search(db, client, outsider, check)
+    verify_applications(db, client, outsider, connect, eight, check, sensitive)
     verify_remarks(db, client, outsider, check, sensitive)
     check("拒绝非成员历史", request(outsider, 1029, history) == {"error": 1011})
     check("拒绝非成员已读", request(outsider, 1039, {
@@ -289,6 +290,112 @@ def verify_auth(db, connect, ticket, check, gate, marker, sensitive):
         SELECT COUNT(*) FROM chat_message;
         SELECT user_id,last_read_message_id FROM chat_thread_read_state ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
+
+
+def verify_applications(db, seven, ten, connect, ticket, check, sensitive):
+    # 模拟导入的历史申请。接收人可以看到验证消息，不能读到申请人的私人备注。
+    db.sql("""
+        INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark,status)
+        VALUES (10,8,'历史消息','历史备注',1),(10,8,'首次申请','私人备注',0);
+        INSERT INTO friend (self_id,friend_id) VALUES (8,10);
+    """, "lightchat")
+    eight = connect()
+    login = request(eight, 1005, ticket)
+    entries = login.get("apply_list", [])
+    check("接收方只收到最新验证消息，不含申请人私人备注",
+          login.get("error") == 0 and len(entries) == 1 and entries[0].get("uid") == 10
+          and entries[0].get("desc") == "首次申请" and entries[0].get("status") == 0
+          and "request_remark" not in entries[0] and "私人备注" not in json.dumps(login, ensure_ascii=False))
+
+    db.sql("UPDATE friend SET status=0 WHERE self_id=8 AND friend_id=10", "lightchat")
+
+    def send(message="我是 Ten", remark="八号", target=8, uid=10, sock=ten):
+        return request(sock, 1009, {"uid": uid, "touid": target, "applyname": message, "remark": remark})
+
+    def rows():
+        return db.sql("""SELECT id,descs,request_remark,status FROM friend_apply
+                         WHERE from_uid=10 AND to_uid=8 ORDER BY id""", "lightchat")
+
+    ok = {"error": 0}
+    original = rows()
+    check("未登录不能申请", send(sock=connect()) == {"error": 1011})
+    check("申请人必须与连接一致", send(sock=seven) == {"error": 1011})
+    check("不能申请自己或不存在的用户", send(target=10) == send(target=999) == {"error": 1011})
+    check("已是双向好友时拒绝申请", send(target=7) == {"error": 1017})
+    check("申请字段类型及空白校验", send(1) == send(remark=None) == {"error": 1001}
+          and send("　") == send(remark=" \t") == {"error": 1011})
+    limit = "好" * 85
+    check("拒绝多行及超长的消息或备注", all(send(msg, name) == {"error": 1011}
+          for msg, name in [("a\nb", "a"), ("b", "a\rb"), (limit + "a", "b"), ("a", limit + "a")]))
+    check("拒绝后原记录不变", rows() == original
+          and db.sql("SELECT COUNT(*) FROM friend_apply", "lightchat") == ["2"])
+    def notice(desc):
+        return response(eight, 1011) == {
+            "error": 0, "applyuid": 10, "name": "Ten", "desc": desc,
+            "lightchat_id": "demoten", "sex": 0, "icon": "",
+        }
+
+    check("拒绝申请后接收方没有通知", request(eight, 1023, {"fromuid": 8}) == ok)
+    check("两项均允许 255 字节", send(limit, limit) == ok and rows()[1].split("\t")[1:3] == [limit, limit])
+    check("同节点收到完整验证消息且无私人字段", notice(limit))
+    msg, name = "你好 🌙" + secrets.token_hex(8), "同桌" + secrets.token_hex(8)
+    sensitive.extend([msg, name])
+    expected = [original[0], original[1].split("\t")[0] + f"\t{msg}\t{name}\t0"]
+    check("重发只更新同方向最新待处理申请", send("　" + msg, name + " ") == ok and rows() == expected)
+    check("重复申请推送更新后的验证消息", notice(msg))
+    check("同值重试只保留一份", send(msg, name) == ok and rows() == expected)
+    check("同值重试的推送也只发给接收方", notice(msg))
+    db.sql("""CREATE TRIGGER reject_apply BEFORE UPDATE ON friend_apply FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test';""", "lightchat")
+    check("写入失败不改变原申请", send() == {"error": 1014} and rows() == expected)
+    check("写库失败不推送", request(eight, 1023, {"fromuid": 8}) == ok)
+    db.sql("DROP TRIGGER reject_apply", "lightchat")
+    check("失败后重试成功", send() == ok and rows()[-1].endswith("\t我是 Ten\t八号\t0"))
+    check("失败重试后才通知接收方", notice("我是 Ten"))
+    # 让八号成为第十一位申请人，即使登录快照只有十人，在线通知也要找到这一条。
+    fixtures = ",".join(f"({uid},'样本','sample{uid}','sample{uid}@example.invalid','','','')"
+                        for uid in range(20, 30))
+    db.sql(f"""
+        INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES {fixtures};
+        INSERT INTO friend_apply (from_uid,to_uid,descs)
+        SELECT uid,10,'较早申请' FROM user WHERE uid BETWEEN 20 AND 29;
+    """, "lightchat")
+    check("接收人已有十名申请人", db.sql(
+        "SELECT COUNT(DISTINCT from_uid) FROM friend_apply WHERE to_uid=10", "lightchat") == ["10"])
+    check("反向申请单独保存", send("我是 八号", "Ten", 10, 8, eight) == ok
+          and db.sql("SELECT status FROM friend_apply WHERE from_uid=8 AND to_uid=10", "lightchat") == ["0"])
+    check("第十一名申请人的反向通知使用八号的公开资料", response(ten, 1011) == {
+        "error": 0, "applyuid": 8, "name": "八号", "desc": "我是 八号",
+        "lightchat_id": "demoeight", "sex": 0, "icon": login["icon"],
+    })
+    page = request(ten, 1047, {"uid": 10, "apply_cursor": "0"})
+    cursor = page.get("apply_cursor")
+    check("按申请人分页且首屏只取十人", page.get("error") == 0 and page.get("uid") == 10
+          and page["apply_more"] and isinstance(cursor, str) and int(cursor) > 0
+          and {entry["uid"] for entry in page["apply_list"]} == set(range(20, 30))
+          and len(page["apply_list"]) == 10)
+    tail = request(ten, 1047, {"uid": 10, "apply_cursor": cursor})
+    check("续页只返回第十一名申请人，不含私人备注", tail["error"] == 0 and not tail["apply_more"]
+          and int(tail["apply_cursor"]) > int(cursor) and tail["apply_list"] == [{
+              "uid": 8, "name": "八号", "desc": "我是 八号", "lightchat_id": "demoeight",
+              "sex": 0, "icon": login["icon"], "status": 0,
+          }])
+    end = request(ten, 1047, {"uid": 10, "apply_cursor": tail["apply_cursor"]})
+    check("末页后游标不回退", end.get("error") == 0 and not end["apply_more"]
+          and not end.get("apply_list") and end["apply_cursor"] == tail["apply_cursor"])
+    check("不能读取其他账号的申请页", request(eight, 1047, {"uid": 10, "apply_cursor": "0"}) == {"error": 1011})
+    check("拒绝无效申请游标", request(ten, 1047, {"uid": 10, "apply_cursor": "-1"}) == {"error": 1001})
+    db.sql("""UPDATE friend_apply SET status=1 WHERE from_uid=10 AND to_uid=8;
+              INSERT INTO friend (self_id,friend_id) VALUES (10,8);""", "lightchat")
+    prior = rows()
+    check("单向关系允许重发，已处理的记录保留", send() == ok
+          and rows()[:-1] == prior and rows()[-1].endswith("\t我是 Ten\t八号\t0"))
+    check("单向好友重发申请仍有通知", notice("我是 Ten"))
+    check("申请不自动加好友或建聊", db.sql("""
+        SELECT COUNT(*) FROM friend WHERE self_id=8 AND friend_id=10 AND status=1;
+        SELECT COUNT(*) FROM private_chat;
+    """, "lightchat") == ["0", "1"])
+    db.sql("UPDATE friend SET status=0 WHERE self_id=10 AND friend_id=8", "lightchat")
 
 
 def verify_search(db, client, outsider, check):
