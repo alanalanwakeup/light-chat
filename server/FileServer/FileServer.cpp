@@ -1,4 +1,6 @@
 #include "AvatarStore.h"
+#include "DownloadStore.h"
+#include "UploadStore.h"
 #include "MySqlPool.h"
 #include "RedisConPool.h"
 #include <boost/asio.hpp>
@@ -7,7 +9,8 @@
 #include <iostream>
 #include <memory>
 
-namespace lightchat::avatar {
+namespace lightchat::file {
+using avatar::Store;
 namespace net = boost::asio;
 namespace beast = boost::beast;
 namespace http = beast::http;
@@ -19,7 +22,7 @@ public:
     Connection(tcp::socket socket, Store& store) : stream_(std::move(socket)), store_(store) {}
 
     void Start() {
-        parser_.body_limit(kMaxBody);
+        parser_.body_limit(avatar::kMaxBody);
         stream_.expires_after(std::chrono::seconds(12));
         http::async_read(stream_, buffer_, parser_, [self = shared_from_this()](auto error, size_t) {
             if (!error) self->Respond();
@@ -34,26 +37,40 @@ private:
         if (request.method() == http::verb::post && request.target() == "/avatar/upload" &&
             request[http::field::content_type] == "application/json") {
             error = store_.Upload(request.body(), result);
+        } else if (request.method() == http::verb::post &&
+                   (request.target() == "/file/upload/init" || request.target() == "/file/upload/chunk") &&
+                   request[http::field::content_type] == "application/json") {
+            error = StoreUpload(store_.redis, request.body(), request.target() == "/file/upload/chunk", result);
         } else if (request.method() == http::verb::get && request.body().empty()) {
-            constexpr beast::string_view prefix = "/media/get?file_id=";
-            if (request.target().starts_with(prefix)) {
-                const auto id = std::string(request.target().substr(prefix.size()));
+            constexpr beast::string_view avatarPath = "/media/get?file_id=";
+            constexpr beast::string_view downloadPath = "/file/download/chunk?";
+            const auto target = request.target();
+            if (target.starts_with(avatarPath) || target.starts_with(downloadPath)) {
                 const auto auth = request[http::field::authorization];
-                const auto viewer = request["X-LightChat-Uid"];
+                const auto uid = avatar::ViewerId(std::string(request["X-LightChat-Uid"]));
                 if (request.count(http::field::authorization) != 1 || request.count("X-LightChat-Uid") != 1 ||
                     !auth.starts_with("Bearer ")) {
                     error = InvalidTicket;
-                } else {
-                    error = store_.Download(id, ViewerId(std::string(viewer)),
-                                            std::string(auth.substr(7)), reply_.body());
+                } else if (target.starts_with(avatarPath)) {
+                    const auto id = std::string(target.substr(avatarPath.size()));
+                    error = store_.Download(id, uid, std::string(auth.substr(7)), reply_.body());
+                    if (error == Ok) return SendAvatar(id);
+                } else if (request.count("X-LightChat-Message") == 1) {
+                    Download chunk;
+                    error = ParseDownload(std::string(target.substr(downloadPath.size())),
+                                          std::string(request["X-LightChat-Message"]), chunk);
+                    if (error == Ok) {
+                        error = DownloadChunk(store_.redis, store_.mysql, uid,
+                                              std::string(auth.substr(7)), chunk, result);
+                    }
                 }
-                if (error == Ok) return SendAvatar(id);
             }
         }
         result["error"] = error;
         reply_.result(error == Ok ? http::status::ok :
                       error == InvalidTicket ? http::status::unauthorized :
                       error == NotFound ? http::status::not_found :
+                      error == OffsetConflict ? http::status::conflict :
                       error == TooLarge ? http::status::payload_too_large :
                       error == StorageError ? http::status::internal_server_error : http::status::bad_request);
         reply_.set(http::field::content_type, "application/json");
@@ -123,7 +140,7 @@ int Run() {
 
 int main() {
     try {
-        return lightchat::avatar::Run();
+        return lightchat::file::Run();
     } catch (const std::exception&) {
         std::cerr << "FileServer failed" << std::endl;
         return 1;

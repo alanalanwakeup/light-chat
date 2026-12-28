@@ -1,31 +1,15 @@
 #include "AvatarStore.h"
-#include "Auth.h"
+#include "FileAuth.h"
 #include "AvatarUrl.h"
 #include "MySqlPool.h"
-#include "RedisConPool.h"
 #include <sys/random.h>
 #include <cstdio>
 #include <fstream>
 #include <memory>
 
 namespace lightchat::avatar {
+using namespace file;
 namespace {
-using Reply = std::unique_ptr<redisReply, decltype(&freeReplyObject)>;
-
-auto Borrow(RedisConPool& pool) {
-    const auto release = [&pool](redisContext* ctx) { pool.returnConnection(ctx); };
-    return std::unique_ptr<redisContext, decltype(release)>(pool.getConnection(), release);
-}
-
-Result CheckTicket(redisContext* db, int uid, const std::string& token) {
-    if (!db) return StorageError;
-    Reply ticket(static_cast<redisReply*>(redisCommand(db, "GET utoken_%d", uid)), freeReplyObject);
-    if (!ticket) return StorageError;
-    if (ticket->type != REDIS_REPLY_STRING || !Matches(token, {ticket->str, ticket->len}))
-        return InvalidTicket;
-    return Ok;
-}
-
 // 上传归属只用于绑定。下载按当前资料和双方关系判断，旧头像与未保存的上传都不可读。
 Result CanRead(MySqlPool& pool, int uid, const std::string& url) {
     auto db = pool.getConnection();

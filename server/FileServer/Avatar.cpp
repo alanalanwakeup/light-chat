@@ -1,11 +1,12 @@
 #include "Avatar.h"
 #include "AvatarUrl.h"
 #include <charconv>
-#include <boost/beast/core/detail/base64.hpp>
 #include <png.h>
 #include <vector>
 
 namespace lightchat::avatar {
+using namespace file;
+
 FileKind DownloadFile(std::string_view id) {
     if (id.size() > 40) return FileKind::Invalid;
     if (ValidUrl("media://avatar/" + std::string(id))) return FileKind::Avatar;
@@ -26,26 +27,12 @@ int ViewerId(std::string_view value) {
 }
 
 bool ValidRequest(const Json::Value& request) {
-    const auto& uid = request["uid"];
-    return request.size() == 5 && (uid.type() == Json::intValue || uid.type() == Json::uintValue) &&
-        uid.isInt() && uid.asInt() > 0 && request["token"].isString() &&
-        !request["token"].asString().empty() && request["token"].asString().size() <= 128 &&
+    return request.size() == 5 && ValidIdentity(request) &&
         request["file_id"] == "" && request["file_name"] == "avatar.png" && request["data"].isString();
 }
 
 Result Decode(std::string_view text, std::string& bytes) {
-    namespace b64 = boost::beast::detail::base64;
-    if (text.empty() || text.size() % 4) return Invalid;
-    if (text.size() > b64::encoded_size(kMaxBytes)) return TooLarge;
-    bytes.resize(b64::decoded_size(text.size()));
-    const auto [size, consumed] = b64::decode(bytes.data(), text.data(), text.size());
-    if (size > kMaxBytes) return TooLarge;
-    if (!size || consumed + 2 < text.size() || b64::encoded_size(size) != text.size()) return Invalid;
-    bytes.resize(size);
-    // Beast 遇到无效字符就停止。回编码同时核对填充位置和末尾未用的位。
-    std::string canonical(text.size(), 0);
-    b64::encode(canonical.data(), bytes.data(), size);
-    return canonical == text ? Ok : Invalid;
+    return DecodeBase64(text, kMaxBytes, bytes);
 }
 
 Result Normalize(std::string_view bytes, std::string& png) {

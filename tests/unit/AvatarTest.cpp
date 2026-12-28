@@ -6,6 +6,7 @@
 
 namespace {
 using namespace lightchat::avatar;
+using namespace lightchat::file;
 namespace b64 = boost::beast::detail::base64;
 
 std::string Encoded(std::string_view bytes) {

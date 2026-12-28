@@ -57,7 +57,7 @@ if(LIGHTCHAT_SERVERS)
     gtest_discover_tests(registration_test)
 
     add_executable(avatar_test unit/AvatarTest.cpp)
-    target_link_libraries(avatar_test PRIVATE lightchat_avatar GTest::gtest_main)
+    target_link_libraries(avatar_test PRIVATE lightchat_file GTest::gtest_main)
     gtest_discover_tests(avatar_test)
 
     add_executable(access_test unit/AccessTest.cpp)

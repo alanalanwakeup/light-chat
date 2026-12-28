@@ -35,12 +35,16 @@ target_include_directories(lightchat_redis SYSTEM PUBLIC "${REDIS_INCLUDE}")
 target_link_libraries(lightchat_redis PUBLIC lightchat_config "${hiredis_LIBRARY}")
 
 find_package(PNG REQUIRED)
-add_library(lightchat_avatar STATIC FileServer/Avatar.cpp)
-target_include_directories(lightchat_avatar PUBLIC FileServer)
-target_include_directories(lightchat_avatar SYSTEM PUBLIC "${JSON_INCLUDE}")
-target_link_libraries(lightchat_avatar PUBLIC lightchat_config PNG::PNG "${jsoncpp_LIBRARY}")
-add_executable(FileServer FileServer/FileServer.cpp FileServer/AvatarStore.cpp)
-target_link_libraries(FileServer PRIVATE lightchat_avatar lightchat_redis Threads::Threads)
+add_library(lightchat_file_message STATIC common/FileMessage.cpp)
+target_include_directories(lightchat_file_message SYSTEM PUBLIC "${JSON_INCLUDE}")
+target_link_libraries(lightchat_file_message PUBLIC lightchat_config "${jsoncpp_LIBRARY}")
+add_library(lightchat_file STATIC FileServer/Avatar.cpp FileServer/FileProtocol.cpp)
+target_include_directories(lightchat_file PUBLIC FileServer)
+target_include_directories(lightchat_file SYSTEM PUBLIC "${JSON_INCLUDE}")
+target_link_libraries(lightchat_file PUBLIC lightchat_file_message PNG::PNG "${jsoncpp_LIBRARY}")
+add_executable(FileServer FileServer/FileServer.cpp FileServer/AvatarStore.cpp FileServer/UploadStore.cpp
+    FileServer/DownloadStore.cpp)
+target_link_libraries(FileServer PRIVATE lightchat_file lightchat_redis Threads::Threads)
 
 add_executable(GateServer GateServer/GateServer.cpp GateServer/AsioIOServicePool.cpp
     GateServer/CServer.cpp GateServer/HttpConnection.cpp GateServer/LogicSystem.cpp
