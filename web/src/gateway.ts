@@ -3,6 +3,8 @@ import {
   type ProfileEdit, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session,
 } from './client'
 import { AvatarCache, downloadableAvatar, uploadedAvatar } from './avatars'
+import { maxBytes } from './attachments'
+import type { UploadFile } from './uploads'
 import { Applications } from './applications'
 import { approvalEntries } from './history'
 import { TextChat } from './messages'
@@ -380,6 +382,34 @@ class OnlineSession implements Session {
     this.notices = this.notices.filter(item => item.sender.id !== id)
     this.applications.markAdded(id, confirmation)
     for (const listener of this.noticeListeners) listener()
+  }
+
+  uploadFile: UploadFile = async (id, file, cancelled, progress) => {
+    if (!this.connected || file.size < 1 || file.size > maxBytes) throw new Error()
+    const signal = AbortSignal.any([cancelled, this.channel.closed])
+    const fields = {
+      uid: this.uid, token: this.ticket, unique_id: id, file_id: id, file_name: file.name, file_size: file.size,
+    }
+    function confirmed(reply: Body, expected?: number) {
+      const offset = reply.offset
+      if (reply.error !== 0 || reply.unique_id !== id || reply.file_id !== id ||
+          reply.file_name !== file.name || reply.file_size !== file.size ||
+          typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset > file.size ||
+          (expected !== undefined && offset !== expected) || reply.complete !== (offset === file.size)) {
+        throw new Error()
+      }
+      progress(offset)
+      return offset
+    }
+    let offset = confirmed(await post('/file/upload/init', fields, signal))
+    while (offset < file.size) {
+      signal.throwIfAborted()
+      const end = Math.min(offset + 16 * 1024, file.size)
+      const bytes = new Uint8Array(await file.slice(offset, end).arrayBuffer())
+      if (bytes.length !== end - offset) throw new Error()
+      const data = btoa(String.fromCharCode(...bytes))
+      offset = confirmed(await post('/file/upload/chunk', { ...fields, offset, category: 'file', data }, signal), end)
+    }
   }
 
   async uploadAvatar(png: string) {

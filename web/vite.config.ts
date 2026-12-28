@@ -7,6 +7,8 @@ export default defineConfig(({ mode }) => {
   const target = 'http://127.0.0.1:' + port
   const proxy = port ? {
     ...(filePort && {
+      '^/file/upload/init$': { target: 'http://127.0.0.1:' + filePort },
+      '^/file/upload/chunk$': { target: 'http://127.0.0.1:' + filePort },
       '^/avatar/upload$': { target: 'http://127.0.0.1:' + filePort },
       '^/media/get\\?file_id=avatar_[0-9a-f_]+$': { target: 'http://127.0.0.1:' + filePort },
     }),

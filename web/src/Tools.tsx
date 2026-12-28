@@ -89,15 +89,17 @@ export function Sidebar({ session, online, directory, pending, profile, openProf
 
 const faces = ['🙂', '😄', '😂', '😊', '😍', '🤔', '😅', '😭', '👍', '👏', '🤝', '🙏', '❤️', '🎉', '🌹', '☕']
 
-export function ComposerTools({ insert, choose }: { insert: (text: string) => void, choose: () => void }) {
+export function ComposerTools({ insert, choose, disabled }: {
+  insert: (text: string) => void, choose: () => void, disabled?: boolean
+}) {
   return (
     <div className="tools">
-      <Popup label="表情" icon="smile">
+      <Popup label="表情" icon="smile" disabled={disabled}>
         {close => faces.map(face => (
           <button key={face} onClick={() => { close(); insert(face) }}>{face}</button>
         ))}
       </Popup>
-      <button className="files" aria-label="添加附件" title="添加附件" onClick={choose} />
+      <button disabled={disabled} className="files" aria-label="添加附件" title="添加附件" onClick={choose} />
     </div>
   )
 }

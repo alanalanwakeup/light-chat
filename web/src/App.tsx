@@ -6,7 +6,8 @@ import type { Account, ChatClient, Conversation, Message, Messaging, Session } f
 import { canMessage } from './messages'
 import { Sidebar } from './Tools'
 import { Composer } from './Composer'
-import { emptyDraft, type Draft } from './attachments'
+import type { UploadTask } from './uploads'
+import { emptyDraft, fileSize, type Draft } from './attachments'
 import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
 import { FriendRequest } from './FriendRequest'
 import { UserSearch } from './UserSearch'
@@ -49,8 +50,9 @@ function threadPreview(draft: Draft | undefined, last?: Message, hasHistory?: bo
   if (draft?.text) return '［草稿］' + draft.text
   if (draft?.attachments.length) return '［草稿］附件 ' + draft.attachments[0].file.name
   if (!last) return hasHistory ? '已有消息' : '暂无消息'
-  if ('state' in last && last.state !== 'sending') return '［待重试］' + last.text
-  return last.text
+  const preview = last.file ? '［文件］' + last.file.name : last.text
+  if ('state' in last && last.state !== 'sending') return '［待重试］' + preview
+  return preview
 }
 
 function FriendNoticeBar({ notices }: { notices: NonNullable<Session['friendNotices']> }) {
@@ -89,6 +91,17 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const applications = useApplications(session)
   const application = applications.entries.find(item => item.sender.id === applicantId)
   const [drafts, setDrafts] = useState<Record<number, Draft>>({})
+  // 草稿销毁时才取消在途请求。切换私聊不会清除后台上传。
+  const uploads = useRef(new Set<UploadTask>())
+  useLayoutEffect(() => {
+    const next = new Set(Object.values(drafts).flatMap(draft => draft.attachments))
+    for (const item of uploads.current) if (!next.has(item)) item.discard()
+    uploads.current = next
+  }, [drafts])
+  useLayoutEffect(() => () => {
+    for (const item of uploads.current) item.discard()
+  }, [])
+
   const [opening, setOpening] = useState<'pending' | 'error'>()
   const visit = useRef(0)
 
@@ -427,7 +440,14 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
                 <time>{message.time}</time>
               </div>
               <div className="bubble">
-                <p>{message.text}</p>
+                {message.file ? (
+                  <div className="file-bubble" role="group" aria-label={'文件 ' + message.file.name}>
+                    <div>
+                      <bdi>{message.file.name}</bdi>
+                      <small>{message.file.size < 1024 ? message.file.size + ' B' : fileSize(message.file.size)}</small>
+                    </div>
+                  </div>
+                ) : <p>{message.text}</p>}
                 {message.mine && (
                   <div className="delivery">
                     <Delivery canRetry={online && canMessage(peer)} message={message}
@@ -439,8 +459,8 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
           </div>
         ))}
       </div>
-      <Composer draft={draft} edit={edit} online={online} active={canMessage(peer)}
-        send={messaging && (text => messaging.send(thread.id, text))} />
+      <Composer draft={draft} edit={edit} upload={session.uploadFile} online={online} active={canMessage(peer)}
+        send={messaging && ((text, files) => messaging.send(thread.id, text, files))} />
     </section>
   )
 }

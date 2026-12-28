@@ -1,3 +1,5 @@
+import type { FileInfo } from './attachments'
+import type { UploadFile } from './uploads'
 import type { AvatarCache } from './avatars'
 
 export interface Credentials {
@@ -22,6 +24,7 @@ export interface Account {
 
 // 确认前以客户端 unique_id 标识，确认后统一使用服务端 message_id。
 export interface StoredMessage {
+  file?: FileInfo
   id: number
   mine: boolean
   text: string
@@ -29,6 +32,7 @@ export interface StoredMessage {
 }
 
 export type Message = StoredMessage | {
+  file?: FileInfo
   id: string
   mine: true
   text: string
@@ -48,7 +52,7 @@ export interface Conversation {
 
 export interface Messaging {
   subscribe(listener: (items: readonly Conversation[]) => void): () => void
-  send(threadId: number, text: string): boolean
+  send(threadId: number, text: string, files?: readonly FileInfo[]): boolean
   retry(threadId: number, uniqueId: string): void
   view(threadId?: number): void
   markRead(threadId: number, through: number): void
@@ -109,6 +113,7 @@ export type ProfileEdit =
 
 export interface Session {
   readonly avatars?: AvatarCache
+  uploadFile?: UploadFile
   uploadAvatar?(png: string): Promise<string>
   updateProfile?(edit: ProfileEdit): Promise<void>
   applications?: {

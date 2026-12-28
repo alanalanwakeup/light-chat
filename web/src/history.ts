@@ -1,18 +1,23 @@
+import { messageFile } from './attachments'
 import type { Conversation, StoredMessage } from './client'
 
 export type Body = Record<string, unknown>
 export type Entry = { message: StoredMessage, key?: string }
 
-function stored(id: unknown, text: unknown, time: unknown, mine: boolean): StoredMessage | undefined {
+function validTime(time: unknown): time is string {
+  return typeof time === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time)
+}
+
+function stored(id: unknown, text: unknown, time: unknown, mine: boolean, fileId?: unknown): StoredMessage | undefined {
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0 ||
-      typeof text !== 'string' || typeof time !== 'string' ||
-      !/^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time)) return
-  return { id, mine, text, time: time.slice(11, 16) }
+      typeof text !== 'string' || !validTime(time)) return
+  const file = messageFile(text, fileId)
+  return { id, mine, text, time: time.slice(11, 16), ...(file && { file }) }
 }
 
 export function liveEntry(row: Body, mine: boolean): Entry | undefined {
   if (row.status !== 2) return
-  const message = stored(row.message_id, row.content, row.chat_time, mine)
+  const message = stored(row.message_id, row.content, row.chat_time, mine, row.file_id === row.unique_id ? row.file_id : undefined)
   if (message) return { message, key: typeof row.unique_id === 'string' ? row.unique_id : undefined }
 }
 
@@ -44,7 +49,7 @@ export function historyPage(body: Body, thread: Conversation, uid: number, curso
   for (const row of rows) {
     if (!row || row.thread_id !== thread.id ||
         (row.sender !== uid && row.sender !== thread.peer.id)) throw new Error()
-    const message = stored(row.msg_id, row.msg_content, row.chat_time, row.sender === uid)
+    const message = stored(row.msg_id, row.msg_content, row.chat_time, row.sender === uid, row.file_id)
     if (!message || message.id <= cursor) throw new Error()
     // 历史的 unique_id 固定为 0，只有发送方可能带有 client_id。
     const key = typeof row.client_id === 'string' ? row.client_id : undefined

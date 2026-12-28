@@ -505,7 +505,7 @@ h2 { font-size: 18px; font-weight: 400; }
 .sender time { visibility: hidden; }
 .message:hover time, .message:focus-within time { visibility: visible; }
 .bubble { position: relative; width: fit-content; max-width: 100%; }
-.message p {
+.message p, .file-bubble {
   position: relative;
   font-size: 16px;
   line-height: 22px;
@@ -515,7 +515,7 @@ h2 { font-size: 18px; font-weight: 400; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.message p::before {
+.message p::before, .file-bubble::before {
   content: '';
   position: absolute;
   top: 12px;
@@ -527,8 +527,30 @@ h2 { font-size: 18px; font-weight: 400; }
 }
 .mine, .mine .sender { flex-direction: row-reverse; }
 .mine .bubble { margin-left: auto; }
-.mine p { margin-left: auto; width: fit-content; background: #9eea6a; }
-.mine p::before { left: auto; right: -8px; height: 10px; clip-path: polygon(0 0, 100% 20%, 0 100%); }
+.mine p, .mine .file-bubble { margin-left: auto; background: #9eea6a; }
+.mine p { width: fit-content; }
+.mine p::before, .mine .file-bubble::before { left: auto; right: -8px; height: 10px; clip-path: polygon(0 0, 100% 20%, 0 100%); }
+.message .file-bubble {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 360px;
+  max-width: 100%;
+  padding: 8px 10px;
+  color: #202124;
+  font-size: 13px;
+  line-height: 18px;
+  white-space: normal;
+}
+.file-bubble::after {
+  content: '';
+  order: -1;
+  flex: 0 0 32px;
+  height: 32px;
+  background: url('./qt/filedir.png') center / 28px no-repeat;
+}
+.file-bubble > div { min-width: 0; }
+.file-bubble small { display: block; color: #505961; font-size: 11px; margin-top: 2px; }
 .delivery { display: flex; justify-content: flex-end; align-items: center; font-size: 12px; color: #666; gap: 6px; }
 .delivery button { color: #b72121; padding: 5px; }
 .delivery button:hover { text-decoration: underline; }
@@ -547,7 +569,7 @@ h2 { font-size: 18px; font-weight: 400; }
 }
 .attachments li { position: relative; flex: none; min-width: 26px; min-height: 26px; }
 .attachments img { display: block; max-width: 120px; max-height: 80px; }
-.attachments button {
+.attachments .remove {
   display: grid;
   place-items: center;
   position: absolute;
@@ -560,11 +582,17 @@ h2 { font-size: 18px; font-weight: 400; }
   background: #777;
   border: 1px solid white;
 }
-.attachments button:hover { background: #444; }
+.attachments .remove:hover { background: #444; }
 .file-info { display: flex; align-items: center; gap: 10px; height: 50px; padding: 0 12px 0 4px; }
 .file-info svg { color: #5785ac; }
 .file-info bdi { display: block; max-width: min(200px, 45vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file-info span { color: #777; font-size: 12px; }
+.transfer { margin-top: 3px; display: flex; gap: 6px; align-items: center; min-height: 24px; font-size: 12px; color: #666; }
+.transfer button { color: #13824b; padding: 3px 8px; background: #f0f0f0; border-radius: 3px; }
+.transfer button:disabled { color: #888; }
+.transfer button:hover:enabled { background: #e0e0e0; }
+.transfer progress { width: 64px; height: 6px; accent-color: #1aad19; }
+.transfer [role="alert"] { color: #bb3535; }
 .attachments + textarea { height: 54px; }
 .tools {
   display: flex;
@@ -627,7 +655,7 @@ textarea {
   .send button { width: 72px; }
   .composer { padding-bottom: env(safe-area-inset-bottom); }
   .attachments { padding-top: 14px; gap: 20px; }
-  .attachments button { width: 26px; height: 26px; right: -10px; top: -10px; }
+  .attachments .remove { width: 26px; height: 26px; right: -10px; top: -10px; }
   textarea { height: clamp(58px, 12dvh, 108px); font-size: 16px; }
 }
 @media (max-height: 430px) {

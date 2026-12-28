@@ -1,3 +1,4 @@
+import { fileContent, validFile, type FileInfo } from './attachments'
 import { historyPage, liveEntry, type Body, type Entry } from './history'
 import type { Account, Conversation, Message, Messaging } from './client'
 
@@ -249,13 +250,18 @@ export class TextChat implements Messaging {
     }
   }
 
-  send(threadId: number, text: string) {
+  send(threadId: number, text: string, files: readonly FileInfo[] = []) {
     const thread = this.find(threadId)
     if (!this.online || !thread || !canMessage(thread.peer) || this.closed.aborted ||
-        !text.trim() || textProblem(text)) return false
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-      byte => byte.toString(16).padStart(2, '0')).join('')
-    this.transmit(thread, id, text)
+        (!text.trim() && !files.length) || textProblem(text) || files.some(file => !validFile(file)) ||
+        new Set(files.map(file => file.id)).size !== files.length) return false
+    // 每条独立确认和重试，避免多附件共用一帧或一个超时计时器。
+    if (text.trim()) {
+      const id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+        byte => byte.toString(16).padStart(2, '0')).join('')
+      this.transmit(thread, id, text)
+    }
+    for (const file of files) this.transmit(this.find(threadId)!, file.id, fileContent(file), file)
     return true
   }
 
@@ -264,11 +270,11 @@ export class TextChat implements Messaging {
     const message = thread?.messages.find(m => m.id === id)
     if (!this.online || !thread || !canMessage(thread.peer) || !message ||
         !('state' in message) || message.state === 'sending') return
-    this.transmit(thread, id, message.text)
+    this.transmit(thread, id, message.text, message.file)
   }
 
-  private transmit(thread: Conversation, id: string, text: string) {
-    const pending: Message = { id, text, mine: true, time: '', state: 'sending' }
+  private transmit(thread: Conversation, id: string, text: string, file?: FileInfo) {
+    const pending: Message = { id, text, mine: true, time: '', state: 'sending', ...(file && { file }) }
     const messages = [...thread.messages]
     const index = messages.findIndex(m => m.id === id)
     if (index < 0) messages.push(pending)
@@ -296,6 +302,18 @@ export class TextChat implements Messaging {
         body.chat_datas === undefined && typeof body.thread_id === 'number') {
       const thread = this.find(body.thread_id)
       if (thread && thread.peer.id === body.touid) this.onInactive?.(thread.peer.id)
+      return
+    }
+    if (mine && this.online && (body.error === 1001 || body.error === 1013) &&
+        body.fromuid === this.uid && typeof body.thread_id === 'number' && typeof body.unique_id === 'string') {
+      const thread = this.find(body.thread_id)
+      const key = body.unique_id
+      if (thread && thread.peer.id === body.touid && thread.messages.some(m => m.id === key)) {
+        window.clearTimeout(this.timers.get(key))
+        this.timers.delete(key)
+        this.publish(thread, { messages: thread.messages.map(m =>
+          m.id === key ? { ...m, state: 'failed' } : m) })
+      }
       return
     }
     // 旧版错误应答可能只有 error，无法关联具体消息，保留各自的超时计时器。
@@ -331,7 +349,7 @@ export class TextChat implements Messaging {
     let changed = false
     for (const { message, key } of entries) {
       const pending = message.mine && key
-        ? messages.findIndex(m => m.id === key && m.text === message.text)
+        ? messages.findIndex(m => m.id === key && m.text === message.text && m.file?.id === message.file?.id)
         : -1
       if (source === 'ack' && pending < 0) continue
       if (pending >= 0 && key) {
