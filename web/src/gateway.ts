@@ -4,6 +4,7 @@ import {
 } from './client'
 import { AvatarCache, downloadableAvatar, uploadedAvatar } from './avatars'
 import { maxBytes } from './attachments'
+import { Downloads } from './downloads'
 import type { UploadFile } from './uploads'
 import { Applications } from './applications'
 import { approvalEntries } from './history'
@@ -239,6 +240,7 @@ class OnlineSession implements Session {
       if (channel.closed.aborted) return
       this.account = info.account
       this.contacts = info.contacts
+      this.downloads.retain(this.contacts)
       this.avatars.retain([this.account, ...this.contacts])
       this.attempt = 0
       this.initializeThreads(channel, items)
@@ -384,6 +386,17 @@ class OnlineSession implements Session {
     for (const listener of this.noticeListeners) listener()
   }
 
+  readonly downloads = new Downloads((path, message, cancelled) => {
+    if (!this.connected) throw new Error()
+    return requestJson(path, {
+      mode: 'same-origin',
+      headers: {
+        Authorization: 'Bearer ' + this.ticket, 'X-LightChat-Uid': String(this.uid),
+        'X-LightChat-Message': String(message),
+      },
+    }, AbortSignal.any([cancelled, this.channel.closed]))
+  })
+
   uploadFile: UploadFile = async (id, file, cancelled, progress) => {
     if (!this.connected || file.size < 1 || file.size > maxBytes) throw new Error()
     const signal = AbortSignal.any([cancelled, this.channel.closed])
@@ -485,6 +498,7 @@ class OnlineSession implements Session {
           result.error !== 0) throw new Error()
       this.contacts = this.contacts.filter(peer => peer.id !== id)
       this.avatars.retain([this.account, ...this.contacts])
+      this.downloads.retain(this.contacts)
       this.messaging.removePeer(id)
     })
     return this.trackSave(id, save)
@@ -596,6 +610,7 @@ class OnlineSession implements Session {
     window.clearTimeout(this.retryTimer)
     this.connected = false
     this.ticket = ''
+    this.downloads.retain([])
     this.avatars.retain([])
     this.listeners.clear()
     this.applications.close()
@@ -606,7 +621,15 @@ class OnlineSession implements Session {
   }
 }
 
-async function post(path: string, body: Body, signal: AbortSignal) {
+function post(path: string, body: Body, signal: AbortSignal) {
+  return requestJson(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  }, signal)
+}
+
+async function requestJson(path: string, options: RequestInit, signal: AbortSignal) {
   const http = new AbortController()
   const cancel = () => http.abort()
   signal.throwIfAborted()
@@ -615,9 +638,7 @@ async function post(path: string, body: Body, signal: AbortSignal) {
   let result: Body
   try {
     const response = await fetch(path, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
+      ...options,
       redirect: 'error',
       signal: http.signal,
     })

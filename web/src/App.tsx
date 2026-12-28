@@ -6,6 +6,7 @@ import type { Account, ChatClient, Conversation, Message, Messaging, Session } f
 import { canMessage } from './messages'
 import { Sidebar } from './Tools'
 import { Composer } from './Composer'
+import type { DownloadTask } from './downloads'
 import type { UploadTask } from './uploads'
 import { emptyDraft, fileSize, type Draft } from './attachments'
 import { applicantProfile, ApplicationDetails, GroupLabel, NewFriends, useApplications } from './NewFriends'
@@ -366,6 +367,51 @@ interface ChatProps {
   edit: (value: Draft) => void
 }
 
+function Download({ task, online }: { task: DownloadTask, online: boolean }) {
+  const { state, offset } = useSyncExternalStore(task.subscribe, task.current)
+  const loading = state === 'loading'
+  const paused = state === 'paused'
+  const busy = state === 'choosing' || state === 'pausing' || state === 'saving'
+  const done = state === 'saved' || state === 'submitted'
+  const failed = state === 'failed' || state === 'saveError'
+  const progress = Math.floor(100 * offset / task.file.size) + '%'
+  const status = {
+    ready: '', choosing: '选择保存位置…', loading: '下载中 ' + progress, pausing: '正在暂停…',
+    paused: '已暂停 ' + progress, saving: '正在保存…', failed: '下载失败', saveError: '保存失败',
+    saved: '已下载', submitted: '已交给浏览器下载',
+  }[state]
+  const action = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    // 气泡在底部展开时露出状态行。用户已滚去读别处时不改变阅读位置。
+    const button = action.current
+    const bubble = button?.closest('.file-bubble')
+    const history = bubble?.closest('.history')
+    if (!button || !bubble || !history || state === 'ready') return
+    const viewport = history.getBoundingClientRect()
+    const target = button.getBoundingClientRect()
+    const hidden = bubble.getBoundingClientRect().bottom - viewport.bottom
+    if (target.top < viewport.bottom && target.bottom > viewport.top && hidden > 0) {
+      history.scrollTop += Math.ceil(hidden) + 6
+    }
+  }, [state])
+  return (
+    <div className="file-download">
+      <button ref={action} disabled={busy || (!online && !loading)}
+        onClick={() => loading ? task.pause() : void task.start()}>
+        {loading ? '暂停下载' : paused ? '继续下载' : done ? '再次下载' : failed ? '重试下载' : '下载'}
+      </button>
+      {(loading || paused || state === 'pausing' || state === 'failed') &&
+        <progress aria-label="下载进度" value={offset} max={task.file.size} />}
+      {status && (
+        <span role={failed ? 'alert' : 'status'}>
+          {status}
+          {(paused || state === 'failed') && <button onClick={() => task.reset()}>取消</button>}
+        </span>
+      )}
+    </div>
+  )
+}
+
 function Delivery({ message, threadId, messaging, canRetry }: {
   message: Message, threadId: number, messaging?: Messaging, canRetry: boolean
 }) {
@@ -446,6 +492,8 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
                       <bdi>{message.file.name}</bdi>
                       <small>{message.file.size < 1024 ? message.file.size + ' B' : fileSize(message.file.size)}</small>
                     </div>
+                    {!message.mine && session.downloads &&
+                      <Download task={session.downloads.task(peer.id, message.id, message.file)} online={online} />}
                   </div>
                 ) : <p>{message.text}</p>}
                 {message.mine && (

@@ -1,4 +1,5 @@
 import type { FileInfo } from './attachments'
+import type { Downloads } from './downloads'
 import type { UploadFile } from './uploads'
 import type { AvatarCache } from './avatars'
 
@@ -113,6 +114,7 @@ export type ProfileEdit =
 
 export interface Session {
   readonly avatars?: AvatarCache
+  downloads?: Downloads
   uploadFile?: UploadFile
   uploadAvatar?(png: string): Promise<string>
   updateProfile?(edit: ProfileEdit): Promise<void>
