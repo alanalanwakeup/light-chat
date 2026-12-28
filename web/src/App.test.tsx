@@ -426,6 +426,80 @@ describe('发送与接收', () => {
     expect(email()).toHaveValue('')
   })
 
+  it('窄屏冷启动只展示会话预览，打开后从零补历史，旧页不覆盖末条', async () => {
+    const media = Object.assign(new EventTarget(), { matches: true })
+    vi.stubGlobal('matchMedia', () => media)
+    try {
+      const { enter, user, enableChat } = setup()
+      const end = deferred<Record<string, unknown>>()
+      const query = vi.fn().mockResolvedValueOnce({
+        error: 0, thread_id: 30, last_message_id: 41, load_more: true,
+        chat_datas: [{ thread_id: 30, msg_id: 41, sender: 1, msg_content: '早', chat_time: '2000-01-01 09:00:00' }],
+      }).mockReturnValueOnce(end.promise).mockResolvedValueOnce({
+        error: 0, uid: 7, thread_id: 30, last_read_message_id: 42,
+      })
+      const { chat } = enableChat(query)
+      chat.initialize([
+        { ...threads[0], latestId: 42, hasHistory: true, unread: 1, preview: { id: 42, text: '好 🌙', time: '09:20' } },
+        { ...threads[1], latestId: 43, hasHistory: true, messages: [], unread: 2,
+          preview: { id: 43, file: { name: '记录.bin' }, text: '', time: '09:21' } },
+        { id: 32, peer: { id: 5, name: '朋友乙' }, messages: [] },
+      ])
+      await enter()
+      expect(await screen.findByRole('button', { name: /朋友甲/ })).toHaveTextContent('好 🌙09:20')
+      expect(button(/Lin/)).toHaveTextContent('［文件］记录.bin09:21')
+      expect(button(/朋友乙/)).toHaveTextContent('暂无消息')
+      expect(query).not.toHaveBeenCalled()
+      await user.click(button(/朋友甲/))
+      expect(screen.getByRole('log')).toHaveTextContent('早')
+      expect(screen.getByRole('log')).not.toHaveTextContent('好 🌙')
+      expect(button(/朋友甲/)).toHaveTextContent('好 🌙09:20')
+      expect(query.mock.calls).toEqual([
+        [1029, { thread_id: 30, message_id: 0 }], [1029, { thread_id: 30, message_id: 41 }],
+      ])
+      await act(async () => end.resolve({
+        error: 0, thread_id: 30, last_message_id: 42, load_more: false,
+        chat_datas: [{ thread_id: 30, msg_id: 42, sender: 1, msg_content: '好 🌙', chat_time: '2000-01-01 09:20:00' }],
+      }))
+      expect(within(screen.getByRole('log')).getAllByText('好 🌙')).toHaveLength(1)
+      expect(query).toHaveBeenLastCalledWith(1039, { uid: 7, thread_id: 30, last_read_message_id: 42 })
+      expect(screen.getByLabelText('2 条未读')).toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('草稿优先于预览，重连后新预览覆盖旧缓存，迟到推送不会让内容倒退', async () => {
+    const { enter, user, enableChat } = setup()
+    const { chat } = enableChat()
+    const snapshot = (id: number, text: string) => [
+      { ...threads[0], latestId: id, hasHistory: true, unread: 1, preview: { id, text, time: '09:20' } },
+      threads[1],
+    ]
+    const push = (message_id: number, content: string) => chat.receive(1019, {
+      error: 0, thread_id: 30, fromuid: 1, touid: 7,
+      chat_datas: [{ message_id, content, status: 2, chat_time: '2000-01-01 09:30:00' }],
+    })
+    chat.initialize(snapshot(43, '再联系'))
+    await enter()
+    await screen.findByRole('log')
+    act(() => push(41, '迟到'))
+    expect(button(/朋友甲/)).toHaveTextContent('再联系09:20')
+    await user.type(draft(), '等我')
+    await user.click(button(/Lin/))
+    act(() => push(44, '明天见'))
+    expect(button(/朋友甲/)).toHaveTextContent('［草稿］等我')
+    await user.click(button(/朋友甲/))
+    await user.clear(draft())
+    expect(button(/朋友甲/)).toHaveTextContent('明天见09:30')
+    await user.click(button(/Lin/))
+    act(() => { chat.suspend(); chat.initialize(snapshot(45, '下周见')); push(44, '明天见') })
+    expect(button(/朋友甲/)).toHaveTextContent('下周见09:20')
+    expect(screen.getByLabelText('1 条未读')).toBeInTheDocument()
+    act(() => push(46, '刚收到'))
+    expect(button(/朋友甲/)).toHaveTextContent('刚收到09:30')
+  })
+
   it('窄屏列表和后台页面保留未读，回到可见私聊并确认后清除', async () => {
     const media = Object.assign(new EventTarget(), { matches: true })
     vi.stubGlobal('matchMedia', () => media)

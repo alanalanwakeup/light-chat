@@ -13,6 +13,8 @@ const server = await preview({
 const sockets = new Map()
 const newRemark = '同桌 🌙'
 const beforeDisconnect = input.messages.slice(0, -2)
+const leftReads = []
+const rightReads = []
 let leftBeats = 0
 let rightBeats = 0
 server.httpServer.on('upgrade', (request, socket) => {
@@ -538,6 +540,12 @@ async function verifyDelete(left, right, deletions) {
   await visible(unread)
   await home(right, '十一号', '老同学')
   await visible(right.getByRole('log').getByText('旧消息乙', { exact: true }))
+  await visible(button(left, /甲/).getByText('暂无消息', { exact: true }))
+  await visible(button(left, /旧备注/).getByText('旧消息乙', { exact: true }))
+  assert.match(await button(left, /旧备注/).locator('time').innerText(), /^\d\d:\d\d$/)
+  assert.deepEqual(leftReads, [[1029, 9]])
+  await shot(left, 'preview')
+  step(104)
   verifyRoutes()
   await click(left, '联系人')
   await click(left, '联系人分组')
@@ -1356,7 +1364,18 @@ async function verifyFileMessages(left, right, choose, text, png) {
   await Promise.all([left.reload(), right.reload()])
   for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
   await left.setViewportSize({ width: 390, height: 844 })
+  const reads = leftReads.length
   await login(left, 'seven', input.seven)
+  await visible(button(left, /同事/).getByText('［文件］湖面.PNG', { exact: true }))
+  assert.deepEqual(await left.locator('.thread .summary > span').allTextContents(),
+    [input.messages.at(-1), '［文件］湖面.PNG', input.firstMessages.at(-1)])
+  assert.equal(await left.locator('.thread time').count(), 3)
+  assert.deepEqual(await left.locator('.thread .summary > span').evaluateAll(items =>
+    items.map(el => el.scrollWidth > el.clientWidth)), [false, false, true])
+  assert(await left.evaluate(() => document.body.scrollWidth <= innerWidth))
+  await shot(left, 'mobile-preview')
+  assert.equal(leftReads.length, reads)
+  step(105)
   await click(left, /同事/)
   await left.setViewportSize({ width: 1280, height: 800 })
   await verify(left, true)
@@ -1371,6 +1390,34 @@ async function verifyFileMessages(left, right, choose, text, png) {
   verifyRoutes()
   step(97)
   await verifyDownload(right, bubble(right, names[0]), names[0])
+  await verifyListReconnect(left, right)
+}
+
+async function verifyListReconnect(left, right) {
+  // 十一号最后登录，已缓存文件历史。留在列表时断线，离线期间七号发来新的文字。
+  await right.setViewportSize({ width: 390, height: 844 })
+  await click(right, '返回会话列表')
+  const row = button(right, /搭档/)
+  await visible(row.getByText('［文件］湖面.PNG', { exact: true }))
+  const reads = rightReads.length
+  const receiver = [...sockets.keys()].at(-1)
+  receiver.destroy()
+  await visible(right.getByText('正在重连…', { exact: true }))
+  await right.context().setOffline(true)
+  const text = '明天再看'
+  await send(left, text)
+  await visible(left.locator('.mine').filter({ hasText: text }).locator('.sent'))
+  await right.context().setOffline(false)
+  await visible(row.getByText(text, { exact: true }))
+  await visible(row.getByLabel('1 条未读', { exact: true }))
+  assert.equal(rightReads.length, reads)
+  await shot(right, 'mobile-preview-reconnect')
+  await row.click()
+  await visible(right.getByRole('log').getByText(text, { exact: true }))
+  await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  assert.deepEqual(rightReads.slice(reads), [[1029, 12], [1039, 12]])
+  verifyRoutes()
+  step(106)
 }
 
 async function verifyDownload(page, bubble, name) {
@@ -1785,6 +1832,11 @@ async function check(browser) {
   let offlineNotice = false
   await left.routeWebSocket('**/ws/*', client => {
     const upstream = client.connectToServer()
+    client.onMessage(frame => {
+      const { id, body } = JSON.parse(frame)
+      if (id === 1029 || id === 1039) leftReads.push([id, body.thread_id])
+      upstream.send(frame)
+    })
     let held
     upstream.onMessage(frame => {
       const { id, body } = JSON.parse(frame)
@@ -1834,6 +1886,7 @@ async function check(browser) {
   right.on('websocket', socket => {
     socket.on('framesent', ({ payload }) => {
       const { id, body } = JSON.parse(payload)
+      if (id === 1029 || id === 1039) rightReads.push([id, body.thread_id])
       if (id === 1029) cursors.push(body.message_id)
     })
     socket.on('framereceived', ({ payload }) => {
@@ -2114,7 +2167,7 @@ async function check(browser) {
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
   assert.equal(errors, 0)
-  step(104)
+  step(107)
 }
 
 let browser

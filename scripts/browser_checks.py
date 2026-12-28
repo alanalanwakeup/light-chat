@@ -108,6 +108,9 @@ BROWSER_STEPS = [
     "再次下载重新选择保存位置并从头读取，原有连接不变",
     "上传已写入第二块但未确认时暂停，继续先初始化，再按服务端实际位置传末块",
     "暂停下载时保留原文件，返回私聊后从已写位置继续，不重复写入或选择保存位置",
+    "桌面登录显示空会话和未打开的文字预览，只请求当前会话的历史",
+    "窄屏登录同时显示三个会话的文字、文件名与时间，没有历史或已读请求",
+    "停在列表重连时用离线文字更新文件预览，打开后才补取历史并确认已读",
     "浏览器无页面异常",
 ]
 
@@ -126,11 +129,13 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     signup = secrets.token_hex(7)
     reset = secrets.token_hex(6) + "!@"
     sensitive.extend([signup, reset])
-    sensitive.extend([marker, eleven, "再联系", "旧消息甲", "旧消息乙", "保留草稿", "收到回复"])
+    sensitive.extend([marker, eleven, "再联系", "旧消息甲", "旧消息乙", "保留草稿", "收到回复", "明天再看"])
     messages = [marker + suffix for suffix in ("合成文本🌙", "回复\n第二行", "再次发送")]
     messages.extend(f"{marker}分页文本{index}" for index in range(10))
-    messages.extend([marker + "离线文本", marker + "重连回复"])
-    first_messages = [marker + "首次来信", marker + "首次回复"]
+    # 两条回复会同时出现在窄屏列表里，短句和长句分别核对完整显示和省略。
+    messages.extend([marker + "离线文本", "刚连上，收到了"])
+    first_messages = [marker + "首次来信", "周六下午两点在图书馆门口见，我把上次那本书带上。"]
+    sensitive.extend([messages[-1], first_messages[-1]])
     # 只改本轮临时库，十号和七号互为好友，十号单方保留八号。
     # 十号先有十位申请人，八号的申请落在第二页。七号的双向关系覆盖旧待处理状态。
     fixtures = ",".join(f"({uid},'样本{uid}','sample{uid}','sample{uid}@example.invalid','','','')"
@@ -300,6 +305,9 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
         SELECT sender_id,recv_id,unique_id,HEX(content) FROM chat_message
         WHERE thread_id=12 ORDER BY message_id LIMIT 100 OFFSET 6;
     """, "lightchat", "lightchat_app")]
+    check("重连时预览的离线文字只写入一次",
+          len(sent) == 4 and sent[-1][:2] == ["7", "11"] and bytes.fromhex(sent[-1][3]).decode() == "明天再看")
+    sent = sent[:-1]
     check("仅增加一条文字与两个文件，顺序与草稿一致，移除的附件未发送",
           len(sent) == 3 and all(row[:2] == ["7", "11"] for row in sent)
           and bytes.fromhex(sent[0][3]).decode() == "先看这两张图，记录在文件里。")

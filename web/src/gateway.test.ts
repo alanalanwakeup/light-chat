@@ -262,6 +262,37 @@ describe('登录后的会话', () => {
     session.close()
   })
 
+  it('会话分页带回文字和文件预览，不合并到历史或自动请求已读', async () => {
+    const session = await connect()
+    const result = session.conversations()
+    const chat_time = '2000-01-01 09:20:00'
+    socket.reply(1026, { ...page, load_more: true, threads: [{ ...thread, latest_message_id: 42,
+      preview: { text: '好 🌙', chat_time } }] })
+    await vi.advanceTimersByTimeAsync(0)
+    socket.reply(1026, { ...page, threads: [{ ...thread, thread_id: 12, user2_id: 10,
+      latest_message_id: 43, unread_count: 1, preview: { file_name: '记录.bin', chat_time } }] })
+    expect((await result).map(t => [t.preview, t.unread, t.messages])).toEqual([
+      [{ id: 42, text: '好 🌙', time: '09:20' }, 0, []],
+      [{ id: 43, file: { name: '记录.bin' }, text: '', time: '09:20' }, 1, []],
+    ])
+    expect(socket.last()).toEqual({ id: 1025, body: { uid: 7, thread_id: 9 } })
+    session.close()
+  })
+
+  it('旧节点、空会话或预览不合法时保留列表和原来的占位', async () => {
+    const session = await connect()
+    const result = session.conversations()
+    const chat_time = '2000-01-01 09:20:00'
+    const previews = [{ text: '旧值', chat_time }, undefined, null, { text: 1, chat_time },
+      { text: '时间无效', chat_time: '09:20' }, { chat_time, file_name: '../x' },
+      { text: '文字', chat_time, file_name: 'x' }, { text: '长'.repeat(130), chat_time }]
+    socket.reply(1026, { ...page, threads: previews.map((preview, i) => ({
+      ...thread, thread_id: 9 + i, user2_id: 8 + i, latest_message_id: i, preview,
+    })) })
+    expect((await result).map(t => t.preview)).toEqual(previews.map(() => undefined))
+    session.close()
+  })
+
   it('空列表允许省略 threads', async () => {
     const session = await connect()
     const result = session.conversations()
