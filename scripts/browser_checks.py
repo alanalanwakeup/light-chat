@@ -111,6 +111,10 @@ BROWSER_STEPS = [
     "桌面登录显示空会话和未打开的文字预览，只请求当前会话的历史",
     "窄屏登录同时显示三个会话的文字、文件名与时间，没有历史或已读请求",
     "停在列表重连时用离线文字更新文件预览，打开后才补取历史并确认已读",
+    "四十五条记录分五页同步，窄屏重新登录后只渲染最近二十条并停在底部",
+    "上滚分两批补全长文字和文件，气泡保持原位，顶部重复滚动不请求历史",
+    "阅读旧消息时收到推送不跳到底部，回到底部补齐已读，再次来信跟随",
+    "桌面切换后重开首屏恢复二十条，前插后仍保留草稿和阅读位置",
     "浏览器无页面异常",
 ]
 
@@ -136,6 +140,19 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     messages.extend([marker + "离线文本", "刚连上，收到了"])
     first_messages = [marker + "首次来信", "周六下午两点在图书馆门口见，我把上次那本书带上。"]
     sensitive.extend([messages[-1], first_messages[-1]])
+    # 私聊 12 已有十条记录。双方再轮流发送 35 条，最后两条用于检查上滚时的推送。
+    history = [
+        "照片是在哪儿拍的？", "城西的湖边，上周日去的。", "那边现在能骑车吗？", "可以，沿湖有条小路。",
+        "周六去一趟？", "周六上午有空。", "我来看看路线。", "最好从北门进。", "北门近一点。", "带相机吗？",
+        "带上吧，湖边能看见水鸟。", "那我带长焦。", "我把路线记下来了。", "发来看看。",
+        "从北门进去沿着湖岸往东走，到第一个岔路口转弯。\n" + "穿过小桥就能看到观景台，路边有一排木椅。" * 8,
+        "这段路我好像走过。", "上次去的时候桥还在修。", "现在已经修好了。", "那就按这条路走。", "要不要早一点出发？",
+        "七点怎么样？", "那会儿天已经亮了。", "人少，拍照也方便。", "好，我先查一下公交。",
+        "车站就在北门旁边。", "那我坐第一班车过去。", "记得带水。", "我还会带点面包。", "我带两杯咖啡。",
+        "要不要带个野餐垫？", "可以，湖边有草地。", "我找找上次那张。", "天气预报说周六晴天。",
+        "正好能拍日出后的湖面。", "那就周六早上七点见。", "还有，别忘了带三脚架。", "我把备用电池也装好了。",
+    ]
+    sensitive.extend(history)
     # 只改本轮临时库，十号和七号互为好友，十号单方保留八号。
     # 十号先有十位申请人，八号的申请落在第二页。七号的双向关系覆盖旧待处理状态。
     fixtures = ",".join(f"({uid},'样本{uid}','sample{uid}','sample{uid}@example.invalid','','','')"
@@ -189,7 +206,7 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
         "seven": db.keys["user7"], "eight": db.keys["user8"], "ten": db.keys["user10"],
         "signup": signup, "reset": reset, "eleven": eleven, "firstMessages": first_messages,
-        "messages": messages, "idle": check_idle, "twoNodes": two_nodes,
+        "messages": messages, "history": history, "idle": check_idle, "twoNodes": two_nodes,
     }
     # 不把凭证放在命令行、测试报告或 Playwright 的错误详情里。
     sender, reader = socket.socketpair()
@@ -305,6 +322,12 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
         SELECT sender_id,recv_id,unique_id,HEX(content) FROM chat_message
         WHERE thread_id=12 ORDER BY message_id LIMIT 100 OFFSET 6;
     """, "lightchat", "lightchat_app")]
+    check("长会话新增消息只写入一次且顺序与收发方一致",
+          len(sent) == 4 + len(history) and all(
+              row[:2] == (["11", "7"] if i < 35 and i % 2 else ["7", "11"])
+              and bytes.fromhex(row[3]).decode() == text
+              for i, (row, text) in enumerate(zip(sent[4:], history, strict=True))))
+    sent = sent[:4]
     check("重连时预览的离线文字只写入一次",
           len(sent) == 4 and sent[-1][:2] == ["7", "11"] and bytes.fromhex(sent[-1][3]).decode() == "明天再看")
     sent = sent[:-1]

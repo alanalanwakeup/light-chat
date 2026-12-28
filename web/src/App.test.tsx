@@ -389,6 +389,170 @@ describe('获取邮箱验证码', () => {
   })
 })
 
+describe('分批显示聊天记录', () => {
+  const records = (count: number) => Array.from({ length: count }, (_, index) => ({
+    id: (index + 1) * 2, text: '第' + (index + 1) + '条', time: '09:30', mine: false,
+  }))
+  const texts = (log: HTMLElement) => Array.from(log.querySelectorAll('p'), el => el.textContent)
+  const scroll = (log: HTMLElement, top: number) => fireEvent.scroll(log, { target: { scrollTop: top } })
+  function layout(log: HTMLElement) {
+    Object.defineProperties(log, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => log.children.length * 75 },
+    })
+  }
+
+  it.each([0, 19, 20, 21, 45])('打开 %i 条记录时从最近 20 条开始，只有滚到顶部才补一批', async count => {
+    const { conversations, enter } = setup()
+    const messages = records(count)
+    conversations.mockResolvedValue([{ ...threads[0], messages }])
+    await enter()
+    const log = await screen.findByRole('log')
+    layout(log)
+    const expected = messages.map(m => m.text)
+    expect(texts(log)).toEqual(expected.slice(-20))
+    scroll(log, 10)
+    expect(texts(log)).toEqual(expected.slice(-20))
+    scroll(log, 0)
+    expect(texts(log)).toEqual(expected.slice(-40))
+    scroll(log, 0)
+    expect(texts(log)).toEqual(expected)
+    scroll(log, 0)
+    expect(texts(log)).toEqual(expected)
+  })
+
+  it('整批不足一屏时向上滚轮仍能查看更早消息', async () => {
+    const { conversations, enter } = setup()
+    conversations.mockResolvedValue([{ ...threads[0], messages: records(21) }])
+    await enter()
+    const log = await screen.findByRole('log')
+    Object.defineProperties(log, { clientHeight: { value: 1600 }, scrollHeight: { value: 1600 } })
+    fireEvent.wheel(log, { deltaY: 80 })
+    expect(log.children).toHaveLength(20)
+    fireEvent.wheel(log, { deltaY: -80 })
+    expect(texts(log)).toEqual(records(21).map(m => m.text))
+  })
+
+  it('前插保留原气泡的位置，切换私聊后按最近 20 条重新打开', async () => {
+    const { conversations, enter, user } = setup()
+    conversations.mockResolvedValue([{ ...threads[0], messages: records(45) }, threads[1]])
+    await enter()
+    const log = await screen.findByRole('log')
+    layout(log)
+    const first = log.children[0] as HTMLElement
+    vi.spyOn(first, 'getBoundingClientRect').mockImplementation(() => ({
+      top: Array.from(log.children).indexOf(first) * 75 - log.scrollTop,
+    } as DOMRect))
+    scroll(log, 0)
+    expect(log.scrollTop).toBe(1500)
+    expect(log.children[20]).toBe(first)
+    expect(first.getBoundingClientRect().top).toBe(0)
+    await user.click(button(/Lin/))
+    expect(texts(screen.getByRole('log'))).toEqual(['早上好'])
+    await user.click(button(/朋友甲/))
+    expect(texts(screen.getByRole('log'))).toEqual(records(45).slice(-20).map(m => m.text))
+  })
+
+  it('未确认的气泡始终保留，不占 20 条已确认记录的名额', async () => {
+    const { conversations, enter } = setup()
+    const messages: Conversation['messages'][number][] = records(21)
+    messages.unshift({ id: 'pending', text: '重发这条', time: '', mine: true, state: 'timeout' })
+    messages.push({ id: 'upload', text: '', time: '', mine: true, state: 'sending',
+      file: { id: 'upload', name: '记录.bin', size: 128 } })
+    conversations.mockResolvedValue([{ ...threads[0], messages }])
+    await enter()
+    const log = await screen.findByRole('log')
+    expect(log.children).toHaveLength(22)
+    expect(texts(log)).toEqual(['重发这条', ...records(21).slice(-20).map(m => m.text)])
+    expect(log).toHaveTextContent('记录.bin')
+    expect(log).toHaveTextContent('发送中')
+    expect(log).toHaveTextContent('确认超时')
+  })
+
+  it('已经滚到顶部但浏览器尚未派发 scroll 时，迟到的会话更新不能拉回底部', async () => {
+    const { enter, enableChat } = setup()
+    const { chat } = enableChat()
+    // 用新会话号，避免重连复用测试初始会话的空缓存。
+    chat.initialize([{ ...threads[0], id: 32, messages: records(45), latestId: 90 }])
+    await enter()
+    const log = await screen.findByRole('log')
+    expect(log.children).toHaveLength(20)
+    layout(log)
+    act(() => chat.updatePeer({ ...threads[0].peer, relation: 'checking' }))
+    expect(log.scrollTop).toBe(1100)
+    log.scrollTop = 0
+    act(() => chat.updatePeer({ ...threads[0].peer, relation: 'active' }))
+    expect(log.scrollTop).toBe(0)
+    fireEvent.scroll(log)
+    expect(log.children).toHaveLength(40)
+  })
+
+  it('重连检查好友关系的提示出现和消失时，保持底部或原来的阅读位置', async () => {
+    const { enter, enableChat } = setup()
+    const { chat } = enableChat()
+    chat.initialize([{ ...threads[0], id: 32, messages: records(21), latestId: 42 }])
+    await enter()
+    const log = await screen.findByRole('log')
+    expect(log.children).toHaveLength(20)
+    let height = 400
+    let top = 1100
+    Object.defineProperties(log, {
+      clientHeight: { get: () => height },
+      scrollHeight: { value: 1500 },
+      scrollTop: { get: () => top, set: (n: number) => { top = Math.min(n, 1500 - height) } },
+    })
+    height = 370
+    act(() => chat.updatePeer({ ...threads[0].peer, relation: 'checking' }))
+    expect(log.scrollTop).toBe(1130)
+    fireEvent.scroll(log)
+    height = 400
+    act(() => chat.updatePeer({ ...threads[0].peer, relation: 'active' }))
+    expect(log.scrollTop).toBe(1100)
+    scroll(log, 150)
+    height = 370
+    act(() => chat.updatePeer({ ...threads[0].peer, relation: 'checking' }))
+    expect(log.scrollTop).toBe(150)
+  })
+
+  it('离开底部后推送只追加，不丢掉正在阅读的记录，回到底部才同步已读', async () => {
+    const { enter, enableChat } = setup()
+    const row = { thread_id: 30, sender: 1, msg_content: '刚收到', msg_id: 91, chat_time: '2000-01-01 09:40:00' }
+    const query = vi.fn()
+    const loaded = records(45)
+    for (let i = 0; i < loaded.length; i += 10) {
+      const page = loaded.slice(i, i + 10)
+      query.mockResolvedValueOnce({ error: 0, thread_id: 30, load_more: i + 10 < loaded.length,
+        last_message_id: page.at(-1)!.id, chat_datas: page.map(m => ({ ...row, msg_id: m.id, msg_content: m.text })) })
+    }
+    query.mockResolvedValueOnce({ error: 0, thread_id: 30, load_more: false, last_message_id: 91, chat_datas: [row] })
+      .mockResolvedValueOnce({ error: 0, uid: 7, thread_id: 30, last_read_message_id: 91 })
+    const { chat } = enableChat(query)
+    chat.initialize([{ ...threads[0], latestId: 90, hasHistory: true, unread: 0 }])
+    await enter()
+    const log = await screen.findByRole('log')
+    await within(log).findByText('第45条')
+    layout(log)
+    scroll(log, 180)
+    const first = log.firstElementChild
+    await act(async () => chat.receive(1019, { error: 0, thread_id: 30, fromuid: 1, touid: 7,
+      chat_datas: [{ message_id: 91, content: row.msg_content, chat_time: row.chat_time, status: 2 }] }))
+    expect(log.firstElementChild).toBe(first)
+    expect(log.scrollTop).toBe(180)
+    expect(log.children).toHaveLength(21)
+    expect(button(/朋友甲/)).toHaveTextContent('刚收到')
+    expect(query).toHaveBeenCalledTimes(5)
+    expect(screen.getByLabelText('1 条未读')).toBeInTheDocument()
+    scroll(log, log.scrollHeight - log.clientHeight)
+    await waitFor(() => expect(query).toHaveBeenCalledTimes(7))
+    expect(query.mock.calls.slice(5)).toEqual([
+      [1029, { thread_id: 30, message_id: 90 }],
+      [1039, { uid: 7, thread_id: 30, last_read_message_id: 91 }],
+    ])
+    expect(within(log).getAllByText('刚收到')).toHaveLength(1)
+    expect(screen.queryByLabelText('1 条未读')).not.toBeInTheDocument()
+  })
+})
+
 describe('发送与接收', () => {
   it('重连期间可编辑草稿但不能发送，恢复连接后可以继续发送或退出', async () => {
     const { enter, user, enableChat } = setup()

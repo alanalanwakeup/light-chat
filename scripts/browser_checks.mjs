@@ -1509,6 +1509,93 @@ async function verifyDownload(page, bubble, name) {
   step(101)
 }
 
+async function verifyHistoryWindow(left, right, pages) {
+  const texts = input.history
+  const log = page => page.getByRole('log')
+  const messages = page => log(page).locator('.message')
+  const atEnd = page => page.waitForFunction(() => {
+    const el = document.querySelector('.history')
+    return el && el.scrollHeight > el.clientHeight && el.scrollHeight - el.clientHeight - el.scrollTop <= 1
+  })
+  const position = item => item.evaluate(el =>
+    el.getBoundingClientRect().top - el.closest('.history').getBoundingClientRect().top)
+  async function prepend(page, count) {
+    // 在滚动事件交付之前采样原首条，在下一帧核对同一个 DOM 节点的位置。
+    const first = await messages(page).first().elementHandle()
+    const top = await first.evaluate(el => {
+      const area = el.closest('.history')
+      area.scrollTop = 0
+      return el.getBoundingClientRect().top - area.getBoundingClientRect().top
+    })
+    await page.waitForFunction(n => document.querySelectorAll('.history .message').length === n, count)
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(done)))
+    assert(Math.abs(await position(first) - top) <= 1)
+    assert(await log(page).evaluate(el => el.scrollTop > 0 && el.scrollWidth <= el.clientWidth))
+  }
+
+  for (let i = 0; i < 35; i++) {
+    const [from, to] = i % 2 ? [right, left] : [left, right]
+    await send(from, texts[i], true)
+    await visible(log(to).getByText(texts[i], { exact: true }))
+  }
+  await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  await right.reload()
+  const start = pages.length
+  await login(right, 'eleven', input.eleven)
+  await click(right, /搭档/)
+  await visible(log(right).getByText(texts[34], { exact: true }))
+  await atEnd(right)
+  assert.deepEqual(pages.slice(start).map(page => page.size), [10, 10, 10, 10, 5])
+  assert.deepEqual(await log(right).locator('p').allTextContents(), texts.slice(15, 35))
+  assert.equal(await messages(right).count(), 20)
+  await shot(right, 'mobile-history')
+  step(107)
+
+  const before = rightReads.length
+  await prepend(right, 40)
+  assert.deepEqual(await log(right).locator('.file-bubble bdi').allTextContents(), ['分块记录.bin', '湖面.PNG'])
+  assert.deepEqual((await log(right).locator('p').allTextContents()).slice(-35), texts.slice(0, 35))
+  await prepend(right, 45)
+  await shot(right, 'mobile-earlier')
+  await log(right).evaluate(el => { el.scrollTop = 0 })
+  await visible(log(right).getByText('旧消息甲', { exact: true }))
+  await right.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  assert.equal(await messages(right).count(), 45)
+  assert.equal(rightReads.length, before)
+  step(108)
+
+  const original = await messages(right).first().elementHandle()
+  const top = await position(original)
+  await send(left, texts[35])
+  await visible(log(right).getByText(texts[35], { exact: true }))
+  assert.equal(await messages(right).count(), 46)
+  assert(Math.abs(await position(original) - top) <= 1)
+  assert.equal(await right.locator('.thread .unread').textContent(), '1')
+  assert.equal(rightReads.length, before)
+  await log(right).evaluate(el => { el.scrollTop = el.scrollHeight })
+  await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  assert.deepEqual(rightReads.slice(before), [[1029, 12], [1039, 12]])
+  await send(left, texts[36])
+  await visible(log(right).getByText(texts[36], { exact: true }))
+  await atEnd(right)
+  await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  assert.equal(await messages(right).count(), 47)
+  step(109)
+
+  await left.getByLabel('消息草稿').fill('留在这段对话里')
+  await click(left, /同桌 🌙/)
+  await visible(log(left).getByText(input.messages.at(-1), { exact: true }))
+  await click(left, /同事/)
+  await visible(log(left).getByText(texts[36], { exact: true }))
+  await atEnd(left)
+  assert.deepEqual(await log(left).locator('p').allTextContents(), texts.slice(-20))
+  await prepend(left, 40)
+  assert.equal(await left.getByLabel('消息草稿').inputValue(), '留在这段对话里')
+  await shot(left, 'earlier')
+  verifyRoutes()
+  step(110)
+}
+
 async function verifyRegistration(page, other) {
   await Promise.all([page.reload(), other.reload()])
   for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
@@ -2163,11 +2250,12 @@ async function check(browser) {
   await verifyOwnProfile(left, right, profiles)
   await verifyAvatarDownloads(left, right, profiles)
   await verifyAttachments(left, right)
+  await verifyHistoryWindow(left, right, pages)
   const registered = await verifyRegistration(left, right)
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
   assert.equal(errors, 0)
-  step(107)
+  step(111)
 }
 
 let browser
