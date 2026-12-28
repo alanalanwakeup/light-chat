@@ -76,7 +76,7 @@ target_link_libraries(lightchat_access PUBLIC "${jsoncpp_LIBRARY}")
 add_library(lightchat_history STATIC ChatServer/HistoryPage.cpp ChatServer/ApplicationPage.cpp)
 target_include_directories(lightchat_history PUBLIC ChatServer)
 target_include_directories(lightchat_history SYSTEM PUBLIC "${JSON_INCLUDE}")
-target_link_libraries(lightchat_history PUBLIC lightchat_frame "${jsoncpp_LIBRARY}")
+target_link_libraries(lightchat_history PUBLIC lightchat_file_message lightchat_frame "${jsoncpp_LIBRARY}")
 target_link_libraries(ChatServer PRIVATE lightchat_frame lightchat_redis lightchat_access lightchat_history)
 
 add_library(lightchat_web STATIC GateServer/WebProtocol.cpp)

@@ -1,4 +1,5 @@
 #include "HistoryPage.h"
+#include "FileMessage.h"
 #include "TcpFrame.h"
 #include "const.h"
 
@@ -75,6 +76,7 @@ std::string EncodeHistory(int thread, int uid, const PageResult* page) {
     for (const auto& chat : page->messages) {
         auto row = MessageRow(chat);
         row["unique_id"] = 0;
+        file::MarkFile(row, chat.unique_id, chat.content);
         // 旧客户端仍读取数字 0。仅向发送方补充原请求标识，供迟到的 ACK 和历史合并。
         if (chat.sender_id == uid && !chat.unique_id.empty()) row["client_id"] = chat.unique_id;
         body["chat_datas"].append(row);

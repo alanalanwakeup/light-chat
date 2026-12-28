@@ -1,5 +1,6 @@
 #include "Access.h"
 #include "HistoryPage.h"
+#include "FileMessage.h"
 #include "TcpFrame.h"
 #include "ApplicationPage.h"
 #include "Auth.h"
@@ -279,19 +280,33 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, int uid, co
 			});
 		return;
 	}
+	// 单条失败可立即关联原消息，批量请求仍按整批失败处理。
+	const auto reject = [&](ErrorCodes code) {
+		rtvalue["error"] = code;
+		if (arrays.size() == 1 && !arrays[0]["unique_id"].empty() &&
+			arrays[0]["unique_id"].asString().size() <= 64)
+			rtvalue["unique_id"] = arrays[0]["unique_id"];
+		session->Send(rtvalue.toStyledString(), ID_TEXT_CHAT_MSG_RSP);
+	};
 	std::vector<ChatMessage> chat_datas;
 	auto timestamp = getCurrentTimestamp();
 	for (const auto& txt_obj : arrays) {
 		auto content = txt_obj["content"].asString();
 		auto unique_id = txt_obj["unique_id"].asString();
+		lightchat::file::Description file;
+		const auto kind = lightchat::file::Inspect(unique_id, content, file);
+		if (kind == lightchat::file::Kind::Invalid) return reject(Error_Json);
+		if (kind == lightchat::file::Kind::File) {
+			std::string saved;
+			if (!RedisMgr::GetInstance()->Get(lightchat::file::CompletionKey(unique_id), saved) ||
+				saved != lightchat::file::Completion(uid, file.name, file.size)) return reject(LOAD_CHAT_FAILED);
+		}
 		chat_datas.push_back({0, thread_id, uid, touid, unique_id, content, timestamp, 2});
 	}
 
 	//插入数据库
 	if (!MysqlMgr::GetInstance()->AddChatMsg(chat_datas)) {
-		rtvalue["error"] = ErrorCodes::LOAD_CHAT_FAILED;
-		session->Send(rtvalue.toStyledString(), ID_TEXT_CHAT_MSG_RSP);
-		return;
+		return reject(LOAD_CHAT_FAILED);
 	}
 
 	for (const auto& chat_data : chat_datas) {
@@ -299,6 +314,7 @@ void LogicSystem::DealChatTextMsg(std::shared_ptr<CSession> session, int uid, co
 		chat_msg["message_id"] = chat_data.message_id;
 		chat_msg["unique_id"] = chat_data.unique_id;
 		chat_msg["content"] = chat_data.content;
+		lightchat::file::MarkFile(chat_msg, chat_data.unique_id, chat_data.content);
 		chat_msg["status"] = chat_data.status;
 		chat_msg["chat_time"] = chat_data.chat_time;
 		rtvalue["chat_datas"].append(chat_msg);

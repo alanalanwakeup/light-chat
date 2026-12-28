@@ -1,4 +1,5 @@
 #include "ChatServiceImpl.h"
+#include "FileMessage.h"
 #include "UserMgr.h"
 #include "MysqlMgr.h"
 #include "CSession.h"
@@ -64,6 +65,7 @@ Status ChatServiceImpl::NotifyTextChatMsg(::grpc::ServerContext* context,
 	for (auto& msg : request->textmsgs()) {
 		Json::Value element;
 		element["content"] = msg.msgcontent();
+		lightchat::file::MarkFile(element, msg.unique_id(), msg.msgcontent());
 		element["unique_id"] = msg.unique_id();
 		element["message_id"] = msg.msg_id();
 		element["chat_time"] = msg.chat_time();

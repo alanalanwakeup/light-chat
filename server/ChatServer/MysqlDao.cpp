@@ -195,6 +195,7 @@ bool InsertMessages(sql::Connection& db, std::vector<ChatMessage>& messages) {
 		"(thread_id, sender_id, recv_id, unique_id, content, created_at, updated_at, status) "
 		"VALUES (?, ?, ?, NULLIF(?, ''), ?, ?, ?, ?) "
 		"ON DUPLICATE KEY UPDATE message_id = LAST_INSERT_ID(message_id), updated_at = updated_at"));
+	std::unique_ptr<sql::PreparedStatement> stored;
 	for (auto& msg : messages) {
 		insert->setInt(1, msg.thread_id);
 		insert->setInt(2, msg.sender_id);
@@ -207,6 +208,16 @@ bool InsertMessages(sql::Connection& db, std::vector<ChatMessage>& messages) {
 		insert->executeUpdate();
 		msg.message_id = LastInsertId(db);
 		if (!msg.message_id) return false;
+		// 重复键可能对应另一份正文。只允许原样重试，确认与推送均采用首次入库时间。
+		if (!msg.unique_id.empty()) {
+			if (!stored) stored.reset(db.prepareStatement(
+				"SELECT unique_id,content,created_at FROM chat_message WHERE message_id=?"));
+			stored->setInt(1, msg.message_id);
+			std::unique_ptr<sql::ResultSet> row(stored->executeQuery());
+			if (!row->next() || row->getString("unique_id").asStdString() != msg.unique_id ||
+				row->getString("content").asStdString() != msg.content) return false;
+			msg.chat_time = row->getString("created_at").asStdString();
+		}
 	}
 	return true;
 }
