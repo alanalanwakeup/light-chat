@@ -47,7 +47,7 @@ type ListState =
   | { status: 'loading' | 'error' }
   | { status: 'ready', items: readonly Conversation[] }
 
-function threadPreview(draft: Draft | undefined, last?: Message, hasHistory?: boolean) {
+function threadPreview(draft: Draft | undefined, last?: Message | Conversation['preview'], hasHistory?: boolean) {
   if (draft?.text) return '［草稿］' + draft.text
   if (draft?.attachments.length) return '［草稿］附件 ' + draft.attachments[0].file.name
   if (!last) return hasHistory ? '已有消息' : '暂无消息'
@@ -236,8 +236,11 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
                 {peer.handle && <span className="sr-only">@{peer.handle}</span>}
               </span>
             </button>
-          )) : filtered.map(({ id, peer, messages, hasHistory, unread }) => {
-            const last = messages.at(-1)
+          )) : filtered.map(({ id, peer, messages, preview, hasHistory, unread }) => {
+            // 重连或历史只到中间页时，缓存里的末条可能早于会话快照。
+            const tail = messages.at(-1)
+            const last = preview && (!tail || (typeof tail.id === 'number' && tail.id < preview.id))
+              ? preview : tail
             return (
               <button key={id} className="thread" aria-current={!profile && id === active.id}
                 onClick={() => setSelected(id)}>

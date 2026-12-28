@@ -46,6 +46,8 @@ export interface Conversation {
   peer: Account
   hasHistory?: boolean
   latestId?: number
+  // 1026 只用于会话行，不计入历史、已读或下载权限。
+  preview?: { id: number, time: string, text: string, file?: { name: string } }
   unread?: number
   sync?: 'loading' | 'ready' | 'error' | 'readError'
   messages: readonly Message[]

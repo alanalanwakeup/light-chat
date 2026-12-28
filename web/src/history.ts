@@ -1,4 +1,4 @@
-import { messageFile } from './attachments'
+import { messageFile, validName } from './attachments'
 import type { Conversation, StoredMessage } from './client'
 
 export type Body = Record<string, unknown>
@@ -6,6 +6,24 @@ export type Entry = { message: StoredMessage, key?: string }
 
 function validTime(time: unknown): time is string {
   return typeof time === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(time)
+}
+
+// 1026 不含完整消息。旧节点没有预览，单行异常也不影响其他会话和未读数。
+export function parseThreadPreview(id: number, value: unknown): Conversation['preview'] {
+  if (!id || !value || typeof value !== 'object' || Array.isArray(value)) return
+  const { chat_time, text, file_name } = value as Body
+  if (!validTime(chat_time)) return
+  const time = chat_time.slice(11, 16)
+  if (file_name !== undefined) {
+    if (text === undefined && typeof file_name === 'string' && validName(file_name)) {
+      return { id, time, text: '', file: { name: file_name } }
+    }
+    return
+  }
+  // 最多 384 个 UTF-8 字节，截短时另加一个省略号。
+  if (typeof text === 'string' && text && new TextEncoder().encode(text).length <= 384 + 3) {
+    return { id, time, text }
+  }
 }
 
 function stored(id: unknown, text: unknown, time: unknown, mine: boolean, fileId?: unknown): StoredMessage | undefined {

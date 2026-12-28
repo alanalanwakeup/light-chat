@@ -7,7 +7,7 @@ import { maxBytes } from './attachments'
 import { Downloads } from './downloads'
 import type { UploadFile } from './uploads'
 import { Applications } from './applications'
-import { approvalEntries } from './history'
+import { approvalEntries, parseThreadPreview } from './history'
 import { TextChat } from './messages'
 import { Channel, object, type Body } from './channel'
 
@@ -60,7 +60,8 @@ async function loadThreads(channel: Channel, uid: number, contacts: readonly Acc
       const latestId = row.latest_message_id === 0 ? 0 : positive(row.latest_message_id)
       const unread = row.unread_count === 0 || row.unread_count === undefined ? 0 : positive(row.unread_count)
       if (unread > latestId) throw new Error()
-      items.push({ id, peer, messages: [], hasHistory: latestId > 0, latestId, unread })
+      const preview = parseThreadPreview(latestId, row.preview)
+      items.push({ id, peer, messages: [], hasHistory: latestId > 0, latestId, unread, preview })
       cursor = id
     }
     if (!page.load_more) return items
