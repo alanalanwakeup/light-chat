@@ -1076,7 +1076,7 @@ async function verifyAvatarDownloads(left, right, profiles) {
   step(88)
 }
 
-async function verifyAttachments(page) {
+async function verifyAttachments(page, other) {
   const search = page.getByLabel('搜索会话')
   await search.fill('同事')
   await click(page, /同事/)
@@ -1128,7 +1128,7 @@ async function verifyAttachments(page) {
     { name: '封面.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(images[1], 'base64') },
   ])
   await visible(list)
-  assert.deepEqual(await list.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
+  assert.deepEqual(await list.getByRole('button', { name: /^移除附件/ }).evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
     ['移除附件 湖面.PNG', '移除附件 记录.txt', '移除附件 封面.jpg'])
   const sizes = () => list.locator('img').evaluateAll(nodes => Promise.all(nodes.map(async img => {
     await img.decode()
@@ -1141,8 +1141,7 @@ async function verifyAttachments(page) {
   await choose([])
   assert.equal(await count(), 3)
   assert.equal(await draft.inputValue(), text)
-  assert(await button(page, '发送消息').isDisabled())
-  await draft.press('Enter')
+  assert(await button(page, '发送消息').isEnabled())
   assert.equal(await draft.inputValue(), text)
   await shot(page, 'attachments')
   step(89)
@@ -1198,6 +1197,269 @@ async function verifyAttachments(page) {
   await page.setViewportSize({ width: 1280, height: 800 })
   verifyRoutes()
   step(91)
+  await verifyFileUpload(page, choose, before, text)
+  await verifyFileMessages(page, other, choose, text, images[0])
+}
+
+// 等真实服务处理完一块，暂扣应答，用户暂停后再放行。
+function holdChunk() {
+  let arrive, release
+  const received = new Promise(resolve => { arrive = resolve })
+  const waiting = new Promise(resolve => { release = resolve })
+  return {
+    release,
+    async wait() {
+      const timer = setTimeout(() => arrive(false), 10000)
+      try {
+        assert(await received)
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+    async hold(route, response) {
+      arrive(true)
+      await waiting
+      await route.fulfill({ response })
+    },
+  }
+}
+
+async function verifyFileUpload(page, choose, before, text) {
+  const draft = page.getByLabel('消息草稿')
+  const list = page.getByRole('list', { name: '附件预览' })
+  const bytes = Buffer.concat([Buffer.alloc(16384, 65), Buffer.alloc(16384, 66), Buffer.from([0, 255, 65])])
+  const name = '分块记录.bin'
+  const requests = []
+  const second = holdChunk()
+  const routeUpload = async route => {
+    const request = route.request()
+    const body = request.postDataJSON()
+    if (body.file_name !== name) return route.continue()
+    const init = request.url().endsWith('/init')
+    const response = await route.fetch()
+    const result = await response.json()
+    requests.push([body.file_id, init ? 'init' : body.offset, result.offset, result.complete])
+    // 首块、末块都实际写入，丢弃应答。重试必须重新取偏移，不能重复写入。
+    if (!init && body.offset !== 16384) return route.abort('failed')
+    if (!init) return second.hold(route, response)
+    await route.fulfill({ response })
+  }
+  await page.route('**/file/upload/*', routeUpload)
+  await choose([{ name, mimeType: 'application/octet-stream', buffer: bytes },
+    { name: '小文件.txt', mimeType: 'text/plain', buffer: Buffer.from([120]) }])
+  await click(list, '上传 ' + name)
+  await visible(list.getByText('上传失败'))
+  const id = requests[0][0]
+  assert.match(id, /^[0-9a-f-]{36}$/)
+  assert.deepEqual(requests, [[id, 'init', 0, false], [id, 0, 16384, false]])
+  await click(list, '重试上传 ' + name)
+  await visible(list.getByText('49%'))
+  assert.equal(await list.getByRole('progressbar').getAttribute('value'), '16384')
+  await second.wait()
+  await shot(page, 'upload')
+  step(92)
+  await click(list, '暂停上传 ' + name)
+  await visible(list.getByText('已暂停 49%'))
+  second.release()
+  assert(await button(page, '发送消息').isDisabled())
+  await shot(page, 'pause-upload')
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await click(page, '返回会话列表')
+  await click(page, /同桌 🌙/)
+  assert.equal(await list.count(), 0)
+  await click(page, '返回会话列表')
+  await click(page, /同事/)
+  await visible(list.getByText('已暂停 49%'))
+  await click(list, '上传 小文件.txt')
+  await visible(list.getByText('已上传，未发送'))
+  await shot(page, 'mobile-upload')
+  assert.equal(requests.length, 4)
+  assert.equal(await list.getByRole('progressbar').getAttribute('value'), '16384')
+  await click(list, '继续上传 ' + name)
+  await visible(list.getByText('上传失败'))
+  assert.deepEqual(requests.slice(2), [
+    [id, 'init', 16384, false], [id, 16384, 32768, false],
+    [id, 'init', 32768, false], [id, 32768, bytes.length, true],
+  ])
+  step(102)
+  step(93)
+  await click(list, '重试上传 ' + name)
+  await visible(list.getByText('已上传，未发送').nth(1))
+  assert.deepEqual(requests.slice(6), [[id, 'init', bytes.length, true]])
+  assert(await button(page, '发送消息').isEnabled())
+  assert.equal(await draft.inputValue(), text)
+  await click(list, '移除附件 小文件.txt')
+  assert(await button(page, '发送消息').isEnabled())
+  assert.deepEqual(await page.getByRole('log').locator('p').allTextContents(), before)
+  await page.unroute('**/file/upload/*', routeUpload)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  step(94)
+}
+
+async function verifyFileMessages(left, right, choose, text, png) {
+  const list = left.getByRole('list', { name: '附件预览' })
+  const draft = left.getByLabel('消息草稿')
+  const names = ['分块记录.bin', '湖面.PNG']
+  const bubble = (page, name) => page.getByRole('group', { name: '文件 ' + name, exact: true })
+  const verify = async (page, mine, downloaded = false) => {
+    const log = page.getByRole('log')
+    await visible(log.getByText(text, { exact: true }))
+    for (const name of names) await visible(bubble(page, name))
+    const items = log.locator(mine ? '.mine .file-bubble' : '.message:not(.mine) .file-bubble')
+    assert.deepEqual(await items.locator('bdi').allTextContents(), names)
+    assert.equal(await items.first().locator('small').innerText(), '32.00 KB')
+    assert.equal(await log.getByText(/"msg_type"/).count(), 0)
+    assert.equal(await log.getByRole('img').count(), 0)
+    assert.equal(await log.locator('.file-bubble').count(), 2)
+    assert.deepEqual(await items.getByRole('button').allTextContents(),
+      mine ? [] : ['下载', downloaded ? '再次下载' : '下载'])
+  }
+  const uploaded = []
+  const observe = request => {
+    if (new URL(request.url()).pathname === '/file/upload/init') uploaded.push(request.postDataJSON().file_name)
+  }
+  left.on('request', observe)
+  await choose([{ name: names[1], mimeType: 'image/png', buffer: Buffer.from(png, 'base64') }])
+  await visible(list.getByAltText(names[1]))
+  await click(left, '发送消息')
+  await list.waitFor({ state: 'hidden' })
+  assert.equal(await draft.inputValue(), '')
+  await verify(left, true)
+  await verify(right, false)
+  verifyRoutes()
+  step(95)
+
+  // 在线推送的图片走普通浏览器下载。用实际下载事件检查建议名和字节。
+  await right.evaluate(() => { window.showSaveFilePicker = undefined })
+  const received = right.waitForEvent('download')
+  await click(bubble(right, names[1]), '下载')
+  const download = await received
+  assert.equal(download.suggestedFilename(), names[1])
+  assert(readFileSync(await download.path()).equals(Buffer.from(png, 'base64')))
+  await download.delete()
+  await visible(bubble(right, names[1]).getByText('已交给浏览器下载'))
+  step(98)
+
+  const retry = left.locator('.message').filter({ has: bubble(left, names[0]) }).getByRole('button', { name: '重试' })
+  await retry.waitFor({ state: 'visible', timeout: 22000 })
+  await retry.click()
+  await left.waitForFunction(() => [...document.querySelectorAll('.mine:has(.file-bubble) .sent')].length === 2)
+  await verify(left, true)
+  await verify(right, false, true)
+  assert.deepEqual(uploaded, [names[1]])
+  left.off('request', observe)
+  await visible(button(left, /同事.*［文件］湖面.PNG/))
+  await shot(left, 'file-messages')
+  step(96)
+
+  await Promise.all([left.reload(), right.reload()])
+  for (let i = 0; i < 80 && sockets.size; i++) await delay(50)
+  await left.setViewportSize({ width: 390, height: 844 })
+  await login(left, 'seven', input.seven)
+  await click(left, /同事/)
+  await left.setViewportSize({ width: 1280, height: 800 })
+  await verify(left, true)
+  await login(right, 'eleven', input.eleven)
+  await verify(right, false)
+  await right.setViewportSize({ width: 390, height: 844 })
+  await click(right, /搭档/)
+  await verify(right, false)
+  assert(await right.evaluate(() => document.body.scrollWidth <= innerWidth))
+  await shot(right, 'mobile-file-messages')
+  await right.setViewportSize({ width: 1280, height: 800 })
+  verifyRoutes()
+  step(97)
+  await verifyDownload(right, bubble(right, names[0]), names[0])
+}
+
+async function verifyDownload(page, bubble, name) {
+  // 用浏览器私有文件系统替代操作系统选择窗口，实际创建、写入并关闭文件。
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    const handle = await root.getFileHandle('test.bin', { create: true })
+    const existing = await handle.createWritable()
+    await existing.write('old')
+    await existing.close()
+    window.suggestions = []
+    window.showSaveFilePicker = async ({ suggestedName }) => {
+      window.suggestions.push(suggestedName)
+      if (window.suggestions.length === 1) throw new DOMException('', 'AbortError')
+      return handle
+    }
+    window.savedFile = async () => Array.from(new Uint8Array(await (await handle.getFile()).arrayBuffer()))
+  })
+  const saved = async () => Buffer.from(await page.evaluate(() => window.savedFile()))
+  const fits = () => bubble.evaluate(element => {
+    const view = element.closest('.history').getBoundingClientRect()
+    const rect = element.getBoundingClientRect()
+    return rect.top >= view.top && rect.bottom <= view.bottom
+  })
+  const offsets = []
+  const retry = holdChunk()
+  let release
+  const waiting = new Promise(resolve => { release = resolve })
+  const intercept = async route => {
+    const offset = Number(new URL(route.request().url()).searchParams.get('offset'))
+    offsets.push(offset)
+    if (offsets.length === 3) return retry.hold(route, await route.fetch())
+    if (offsets.length !== 2) return route.continue()
+    await waiting
+    await route.abort('failed')
+  }
+  await page.route('**/file/download/chunk?*', intercept)
+  await click(bubble, '下载')
+  await button(bubble, '下载').waitFor()
+  assert.deepEqual(offsets, [])
+  assert.deepEqual(await page.evaluate(() => window.suggestions), [name])
+  // 把未展开的气泡放在输入框上方，展开后进度文字也应能完整看到。
+  await bubble.evaluate(element => element.scrollIntoView({ block: 'end' }))
+  await click(bubble, '下载')
+  await visible(bubble.getByText('下载中 49%'))
+  assert.equal(await bubble.getByRole('progressbar').getAttribute('value'), '16384')
+  assert(await button(bubble, '暂停下载').isEnabled())
+  assert(await fits())
+  await shot(page, 'download')
+  step(99)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  release()
+  await visible(bubble.getByText('下载失败'))
+  assert((await saved()).equals(Buffer.from('old')))
+  assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
+  assert(await fits())
+  await shot(page, 'mobile-download')
+  await click(bubble, '重试下载')
+  await retry.wait()
+  await click(bubble, '暂停下载')
+  retry.release()
+  await visible(bubble.getByText('已暂停 49%'))
+  await click(page, '返回会话列表')
+  await click(page, /搭档/)
+  await visible(button(bubble, '继续下载'))
+  assert.equal(await bubble.getByRole('progressbar').getAttribute('value'), '16384')
+  assert((await saved()).equals(Buffer.from('old')))
+  assert.deepEqual(offsets, [0, 16384, 16384])
+  assert(await fits())
+  await shot(page, 'mobile-pause-download')
+  await click(bubble, '继续下载')
+  await visible(bubble.getByText('已下载', { exact: true }))
+  const expected = Buffer.concat([Buffer.alloc(16384, 65), Buffer.alloc(16384, 66), Buffer.from([0, 255, 65])])
+  assert((await saved()).equals(expected))
+  assert.deepEqual(offsets, [0, 16384, 16384, 16384, 32768])
+  step(103)
+  assert.deepEqual(await page.evaluate(() => window.suggestions), [name, name])
+  step(100)
+
+  await click(bubble, '再次下载')
+  await visible(bubble.getByText('已下载', { exact: true }))
+  assert((await saved()).equals(expected))
+  assert.deepEqual(offsets.slice(5), [0, 16384, 32768])
+  assert.deepEqual(await page.evaluate(() => window.suggestions), [name, name, name])
+  await page.unroute('**/file/download/chunk?*', intercept)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  verifyRoutes()
+  step(101)
 }
 
 async function verifyRegistration(page, other) {
@@ -1518,6 +1780,7 @@ async function check(browser) {
   const histories = new Map()
   const requests = []
   let releaseSearch
+  let dropFileAck = true
   let confirmations = 0
   let offlineNotice = false
   await left.routeWebSocket('**/ws/*', client => {
@@ -1549,6 +1812,10 @@ async function check(browser) {
       if (id === 1024 && body.error === 0) leftBeats++
       if (id === 1021 && body.uid === 8 && body.error === 0) offlineNotice = true
       if (id !== 1018) return client.send(frame)
+      if (dropFileAck && body.chat_datas?.[0]?.file_id) {
+        dropFileAck = false
+        return
+      }
       confirmations++
       if (confirmations === 1) {
         held = frame
@@ -1842,12 +2109,12 @@ async function check(browser) {
   await verifyReadd(left, right, requests, approvals, accepted)
   await verifyOwnProfile(left, right, profiles)
   await verifyAvatarDownloads(left, right, profiles)
-  await verifyAttachments(left)
+  await verifyAttachments(left, right)
   const registered = await verifyRegistration(left, right)
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
   assert.equal(errors, 0)
-  step(92)
+  step(104)
 }
 
 let browser

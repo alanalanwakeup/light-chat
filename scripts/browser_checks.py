@@ -93,9 +93,21 @@ BROWSER_STEPS = [
     "好友重新登录时携带缓存标记，权限通过后收到 304 并显示原图",
     "换图后刷新资料，缺图时显示默认图，重新打开私聊可重试并显示新图",
     "本人重新登录后侧栏、消息、资料与预览共用新图，两个账号分别请求",
-    "多选附件、取消和回车不改草稿，图片按比例缩放，文件大小与顺序正确",
+    "多选附件和取消不改草稿，图片按比例缩放，文件大小与顺序正确",
     "窄屏切换私聊隔离草稿，重新打开后可移除并再次选择相同附件",
     "忽略路径，拖入空文件和坏图时保留有效附件，移除后恢复文字发送且无文件请求",
+    "分块上传首块已写但应答丢失，重试从服务端确认的进度开始",
+    "窄屏切换私聊保留进度，另一附件独立上传，末块丢失应答后可以重试",
+    "已完成时不重复传输，手动上传不发送，移除单个附件保留文字",
+    "同时发送文字和两个文件，自动上传图片，双方均按文件气泡显示",
+    "丢失首份文件确认后重试，仅重发消息，两端各保留一份并更新会话摘要",
+    "两端重新登录后恢复文件历史，窄屏显示完整且不展示原始 JSON",
+    "接收方下载在线收到的图片，浏览器建议名和字节与原图一致",
+    "重看历史时另存为可取消，按已写入字节显示进度，下载中不能重复启动",
+    "第二块失败不改已有文件，窄屏从已保存位置重试并逐字节核对",
+    "再次下载重新选择保存位置并从头读取，原有连接不变",
+    "上传已写入第二块但未确认时暂停，继续先初始化，再按服务端实际位置传末块",
+    "暂停下载时保留原文件，返回私聊后从已写位置继续，不重复写入或选择保存位置",
     "浏览器无页面异常",
 ]
 
@@ -233,7 +245,7 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
         WHERE (self_id,friend_id) IN ((7,11),(11,7)) ORDER BY self_id;
     """, "lightchat", "lightchat_app") == ["7\t11\t同事\t1\t1", "11\t7\t搭档\t1\t1"])
     check("重新申请沿用私聊和旧历史，追加两条初始消息及双方回复", db.sql("""
-        SELECT sender_id,recv_id,content FROM chat_message WHERE thread_id=12 ORDER BY message_id;
+        SELECT sender_id,recv_id,content FROM chat_message WHERE thread_id=12 ORDER BY message_id LIMIT 6;
         SELECT user_id FROM chat_thread_read_state rs WHERE thread_id=12 AND NOT EXISTS (
             SELECT 1 FROM chat_message m WHERE m.thread_id=12 AND m.recv_id=rs.user_id
             AND m.message_id>rs.last_read_message_id
@@ -270,6 +282,32 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     icons = set(db.sql(f"SELECT icon FROM user WHERE uid IN (7,{uid})", "lightchat"))
     files = {f"media://avatar/{p.stem}" for p in (db.state / "FileServer" / "avatars").glob("*.png")}
     check("两个账号的当前头像分别落盘，另保留换图前的文件", len(icons) == 2 and icons < files and len(files) == 3)
+    uploads = db.state / "FileServer" / "uploads"
+    saved = {}
+    for path in uploads.glob("*.bin"):
+        meta = json.loads((uploads / (path.stem + ".meta.json")).read_text())
+        saved[meta["file_name"]] = (meta["uid"], meta["file_size"], path.read_bytes())
+    image = saved["湖面.PNG"]
+    check("合成图片也走文件上传，内容为原始 PNG", image[0] == 7 and image[1] == len(image[2])
+          and image[2].startswith(b"\x89PNG\r\n\x1a\n"))
+    check("三个附件归上传者所有，实际内容逐字节相同且无临时块",
+          len(list(uploads.iterdir())) == 6 and saved == {
+              "湖面.PNG": image,
+              "分块记录.bin": (7, 32771, b"A" * 16384 + b"B" * 16384 + b"\x00\xffA"),
+              "小文件.txt": (7, 1, b"x"),
+          })
+    sent = [line.split("\t") for line in db.sql("""
+        SELECT sender_id,recv_id,unique_id,HEX(content) FROM chat_message
+        WHERE thread_id=12 ORDER BY message_id LIMIT 100 OFFSET 6;
+    """, "lightchat", "lightchat_app")]
+    check("仅增加一条文字与两个文件，顺序与草稿一致，移除的附件未发送",
+          len(sent) == 3 and all(row[:2] == ["7", "11"] for row in sent)
+          and bytes.fromhex(sent[0][3]).decode() == "先看这两张图，记录在文件里。")
+    for row, name in zip(sent[1:], ["分块记录.bin", "湖面.PNG"], strict=True):
+        check("文件消息编号、名称、大小和内容与落盘文件一致 " + ("图片" if name.endswith("PNG") else "普通文件"),
+              json.loads(bytes.fromhex(row[3])) == {"msg_type": "file", "file_name": name, "file_id": row[2],
+                                                   "file_size": saved[name][1]}
+              and re.fullmatch("[0-9a-f-]{36}", row[2]) and (uploads / (row[2] + ".bin")).read_bytes() == saved[name][2])
     sensitive.extend(value for value in db.redis(f"GET utoken_{uid}\nGET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
     deadline = time.monotonic() + 8
     while db.redis(f"EXISTS usession_{uid} uip_{uid} usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
