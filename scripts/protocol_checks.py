@@ -45,6 +45,8 @@ def verify_protocol(db, connect, ticket, check, sensitive, log):
     check("随后收到空历史", empty.get("error") == 0 and not empty.get("chat_datas")
           and empty.get("last_message_id") == 0 and empty.get("load_more") is False)
 
+    start = thread(a, 7)
+    check("空会话没有末条预览", start["latest_message_id"] == 0 and "preview" not in start)
     expected = []
     # 序列化器可能转义中文。用独立的 ASCII 标记检查进程输出是否包含正文。
     marker = secrets.token_hex(12)
@@ -72,6 +74,9 @@ def verify_protocol(db, connect, ticket, check, sensitive, log):
         return body
 
     first = send(a, b, 7, [41])
+    check("双方列表只返回末条正文和时间",
+          all(thread(sock, uid).get("preview") == {"text": expected[-1][4], "chat_time": expected[-1][5]}
+              for sock, uid in ((a, 7), (b, 8))))
     send(b, a, 8, [42])
     send(a, b, 7, list(range(43, 52)))
     retry = request(a, 1017, first)
@@ -115,6 +120,10 @@ def verify_protocol(db, connect, ticket, check, sensitive, log):
     threads = [thread(a, 7), thread(b, 8)]
     check("重连后未读数和最新消息正确",
           all(row["unread_count"] == 1 and row["latest_message_id"] == 51 for row in threads))
+
+    preview = {"text": expected[-1][4].encode()[:384].decode() + "…", "chat_time": expected[-1][5]}
+    check("重试旧消息不回退预览，重连后长文本只返回前缀",
+          all(row.get("preview") == preview for row in threads))
 
     def history(sock, uid):
         messages = []
@@ -163,3 +172,32 @@ def verify_protocol(db, connect, ticket, check, sensitive, log):
         if not page["load_more"]:
             break
     check("长文本按帧容量分页且游标无遗漏", restored == long_texts and not page["load_more"])
+
+    # 十一条可见的新增会话跨两页。25 在本方已删除，31 模拟旧库中收发人与成员不符。
+    users = ",".join(f"({n},'样本{n}','preview{n}','preview{n}@example.invalid','','','')"
+                     for n in range(20, 32))
+    db.sql(f"""
+        INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES {users};
+        INSERT INTO friend (self_id,friend_id,status)
+            SELECT 7,uid,uid<>25 FROM user WHERE uid BETWEEN 20 AND 31;
+        INSERT INTO chat_thread (thread_id) SELECT uid FROM user WHERE uid BETWEEN 20 AND 31;
+        INSERT INTO private_chat (thread_id,user1_id,user2_id)
+            SELECT uid,7,uid FROM user WHERE uid BETWEEN 20 AND 31;
+        INSERT INTO chat_message (thread_id,sender_id,recv_id,content,status,created_at)
+            SELECT uid,IF(uid=31,8,uid),7,CONCAT('第',uid,'条'),2,'2000-01-01 09:20:00'
+            FROM user WHERE uid BETWEEN 20 AND 31;
+    """, "lightchat")
+    first = request(a, 1025, {"uid": 7, "thread_id": 0})
+    second = request(a, 1025, {"uid": 7, "thread_id": first["next_last_id"]})
+    check("会话游标跨页且不包含本方已删除的私聊",
+          first["load_more"] is True and first["next_last_id"] == 29
+          and second["load_more"] is False and second["next_last_id"] == 31
+          and [row["thread_id"] for row in first["threads"]] == [9, 20, 21, 22, 23, 24, 26, 27, 28, 29]
+          and [row["thread_id"] for row in second["threads"]] == [30, 31])
+    rows = first["threads"][1:] + second["threads"]
+    check("每个预览匹配本行私聊，成员不符的旧消息省略预览",
+          all(row["unread_count"] == 1 and row["preview"] == {
+              "text": f"第{row['thread_id']}条", "chat_time": "2000-01-01 09:20:00",
+          } for row in rows[:-1]) and "preview" not in rows[-1])
+    other = request(outsider, 1025, {"uid": 10, "thread_id": 0})
+    check("其他账号未收到这些预览", other.get("error") == 0 and not other.get("threads"))

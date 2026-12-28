@@ -50,6 +50,69 @@ TEST(HistoryPage, PreservesLegacyFieldsAndOnlyReturnsOwnClientId) {
 const std::string fileId = "11111111-2222-4333-8444-555555555555";
 const std::string fileContent = R"({"file_id":"11111111-2222-4333-8444-555555555555","file_name":"记录.bin","file_size":16387,"msg_type":"file"})";
 
+Json::Value Threads(const lightchat::ThreadRows& rows) {
+    const auto bytes = lightchat::EncodeThreads(7, &rows, true, rows.back()->_thread_id);
+    EXPECT_LE(bytes.size(), lightchat::frame::kMaxBodySize);
+    Json::Value body;
+    std::istringstream(bytes) >> body;
+    return body;
+}
+
+std::shared_ptr<ChatThreadInfo> Thread(int id, std::string content, std::string key = "") {
+    return std::make_shared<ChatThreadInfo>(ChatThreadInfo{
+        id, "private", 7, id + 1, 1, 42, key, content, "2000-01-01 09:20:00"});
+}
+
+TEST(ThreadPage, EmptyAndFailedQueriesKeepLegacyFields) {
+    lightchat::ThreadRows empty;
+    Json::Value body;
+    std::istringstream(lightchat::EncodeThreads(7, &empty, false, 9)) >> body;
+    EXPECT_EQ(7, body["uid"].asInt());
+    EXPECT_EQ(Success, body["error"].asInt());
+    EXPECT_EQ(9, body["next_last_id"].asInt());
+    EXPECT_FALSE(body["load_more"].asBool());
+    EXPECT_FALSE(body.isMember("threads"));
+    std::istringstream(lightchat::EncodeThreads(7, nullptr, false, 9)) >> body;
+    EXPECT_EQ(UidInvalid, body["error"].asInt());
+    EXPECT_FALSE(body.isMember("threads"));
+}
+
+TEST(ThreadPage, PreviewOnlyIncludesTextOrVerifiedFileNameAndTime) {
+    auto empty = Thread(13, "忽略");
+    empty->_latest_message_id = empty->_unread_count = 0;
+    const auto body = Threads({Thread(9, "好 🌙"), Thread(10, fileContent, fileId),
+                               Thread(12, fileContent), empty});
+    ASSERT_EQ(4u, body["threads"].size());
+    EXPECT_TRUE(body["load_more"].asBool());
+    EXPECT_EQ(13, body["next_last_id"].asInt());
+    const auto& rows = body["threads"];
+    EXPECT_EQ(42, rows[0]["latest_message_id"].asInt());
+    EXPECT_EQ(1, rows[0]["unread_count"].asInt());
+    EXPECT_EQ("好 🌙", rows[0]["preview"]["text"].asString());
+    EXPECT_EQ("2000-01-01 09:20:00", rows[0]["preview"]["chat_time"].asString());
+    EXPECT_EQ("记录.bin", rows[1]["preview"]["file_name"].asString());
+    EXPECT_EQ(2u, rows[1]["preview"].size());
+    EXPECT_EQ(fileContent, rows[2]["preview"]["text"].asString());
+    EXPECT_FALSE(rows[3].isMember("preview"));
+}
+
+TEST(ThreadPage, KeepsWholeUtf8CharactersAndFitsTenWorstCaseEscapedRows) {
+    const std::string prefix(380, 'a');
+    const auto body = Threads({Thread(9, prefix + "🌙"), Thread(10, prefix + "🌙好"),
+                               Thread(11, prefix + "a🌙")});
+    const auto& rows = body["threads"];
+    EXPECT_EQ(prefix + "🌙", rows[0]["preview"]["text"].asString());
+    EXPECT_EQ(prefix + "🌙…", rows[1]["preview"]["text"].asString());
+    EXPECT_EQ(prefix + "a…", rows[2]["preview"]["text"].asString());
+
+    lightchat::ThreadRows page;
+    for (int i = 0; i < lightchat::kThreadsPerPage; ++i)
+        page.push_back(Thread(9 + i, std::string(5000, '\x01')));
+    const auto full = Threads(page);
+    EXPECT_EQ(10u, full["threads"].size());
+    EXPECT_EQ(std::string(384, '\x01') + "…", full["threads"][9]["preview"]["text"].asString());
+}
+
 TEST(FileMessage, QtFileAndPastedDescriptionAreDistinct) {
     using namespace lightchat::file;
     Description description;
