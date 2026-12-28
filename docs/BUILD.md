@@ -69,7 +69,7 @@ python -B scripts/remote.py logs --tail 30
 
 ### 头像上传
 
-[FileServer](../server/FileServer/FileServer.cpp) 使用 `[FileServer]` 的 `Port` 监听回环地址，读取隔离的 `[Redis]` 和 `[Mysql]` 配置。由启动脚本预先在服务私有目录创建 `avatars/`。上传使用 `POST /avatar/upload`，内容类型为 `application/json`。
+[FileServer](../server/FileServer/FileServer.cpp) 使用 `[FileServer]` 的 `Port` 监听回环地址，读取隔离的 `[Redis]` 和 `[Mysql]` 配置。由启动脚本预先在服务私有目录创建 `avatars/` 和 `uploads/`。头像上传使用 `POST /avatar/upload`，内容类型为 `application/json`。
 
 - [上传字段](../server/FileServer/Avatar.cpp)沿用[旧版](LEGACY.md#更换头像样本)的空 `file_id`、`file_name=avatar.png` 和 `data`，另带 `uid` 和登录 `token`。先核对 Redis 登录票据，再解码 Base64。上传的是裁剪结果。按头像用途限制为 2 MiB、正方形且边长最多 512 像素。HTTP 正文限 Base64 上限加 1024 字节，超出时关闭连接。字段、编码或图片无效返回 400 和错误码 1，票据无效为 401 和 1010，图片越界为 413 和 5，存储故障为 500 和 4。
 - 用 libpng 解码后重新编码，服务端生成 `avatar_` 加 32 位小写十六进制随机编号，排他创建 PNG 文件。在 Redis 写入 `avatar_owner:<媒体地址>`，有效期一小时，供 [1037](WEBSOCKET.md) 核对上传者。成功响应有 `error=0`、`file_id`、`file_name`、重编码后的 `file_size` 和 `media_url`，不含磁盘路径。上传成功不会自动修改资料。
@@ -80,8 +80,25 @@ python -B scripts/remote.py logs --tail 30
 
 - `GET /media/get?file_id=…` 沿用[旧版参数](LEGACY.md#头像下载样本)，只接受头像文件编号。登录账号和票据由 `X-LightChat-Uid` 与 `Authorization: Bearer <token>` 请求头提供，禁止放入 URL。由 [Vite](../web/vite.config.ts) 转发到同一 FileServer。
 - [文件服务](../server/FileServer/AvatarStore.cpp)先核对 Redis 的 `utoken_<uid>`，再用 MySQL 核对 `user.icon` 与两条 `friend.status=1` 记录。只允许访问本人或双向好友当前的头像。下载不依赖一小时的上传归属。编号格式错误返回 400，票据错误返回 401。未保存、已替换、无权限或文件缺失一律返回 404。错误响应为 `no-store`。
-- 新编号读取 `avatars/avatar_<32 位小写十六进制>.png`。旧版自动生成的编号按 `avatars/avatar_<16 位微秒时间戳>_<1 至 16 位小写十六进制>.bin` 读取，仅兼容满足上传尺寸和字节限制的方形 PNG，解码后重新编码。旧文件需位于这个私有目录。未实现旧库迁移或通用附件读取。
+- 新编号读取 `avatars/avatar_<32 位小写十六进制>.png`。旧版自动生成的编号按 `avatars/avatar_<16 位微秒时间戳>_<1 至 16 位小写十六进制>.bin` 读取，仅兼容满足上传尺寸和字节限制的方形 PNG，解码后重新编码。旧文件需位于这个私有目录。未实现旧库迁移。普通附件使用[分块下载](#分块下载)。
 - 成功返回 `image/png` 和以不可变编号生成的 `ETag`。`Cache-Control: private, no-cache` 配合 `Vary: X-LightChat-Uid`，浏览器按账号分别缓存。只有本次认证、关系与文件检查均通过且 `If-None-Match` 匹配时才返回 304。`auth` 用合成数据核对响应字节、两种编号、票据、缺图、单向及双向删除、换图和缓存校验。
+
+### 分块上传
+
+- 按[固定样本](LEGACY.md#分块上传样本)向 FileServer 提交 JSON。`POST /file/upload/init` 需要 `uid`、`token`、`unique_id`、`file_id`、`file_name`、`file_size`。`POST /file/upload/chunk` 还需 `category=file`、`offset` 和 `data`。两个编号必须是同一个小写 UUID。名称只保存为元数据，限 1 至 255 个 UTF-8 字节，拒绝控制字符、路径分隔符、`.` 和 `..`。
+- [字段校验](../server/FileServer/FileProtocol.cpp)要求总长为 1 字节至 100 MiB 的整数，分块正文为标准 Base64，解码后 1 字节至 16 KiB。上传请求体限 32 KiB。成功返回 `error=0`、两个编号、名称、大小、已写字节 `offset` 和是否完成 `complete`，不返回路径或票据。
+- [上传存储](../server/FileServer/UploadStore.cpp)每次核对 Redis 票据。初始化在私有 `uploads/` 下排他创建 `<UUID>.meta.json`，绑定账号、名称和总长。按实际文件长度追加到 `<UUID>.part`，写满后改名为 `<UUID>.bin`。相同编号重复初始化按已保存的长度继续。若末块已写但尚未改名，初始化时先完成改名。
+- 参数错误返回 400，票据失效 401，跳过初始化或归属不符 404，重复或跳过偏移返回 409 和当前长度，超限 413，存储失败 500。一个工作目录只供一个 FileServer 进程使用，单线程串行处理写入。没有多进程共享写入、磁盘配额或孤立文件回收。隔离联调结束后随临时目录一起清理。
+- 只有完整文件改名成功后才向 Redis 登记 `file_complete:<UUID>`，内容为上传者、长度和文件名。首次登记要求键不存在，重新初始化仅接受相同记录。登记失败返回 500，重试初始化可补登记。该键与本次隔离联调环境一起回收，没有单独过期时间。[发送文件消息](WEBSOCKET.md#文件消息)时聊天节点会核对登记，不读取文件服务器的私有目录。
+- `auth` 实传 1 字节和 100 MiB 的合成文件，逐块核对应答和完整文件，检查身份、票据、重试、并发重复块和存储错误。另验证完成登记失败、冒用文件、篡改元数据、私聊成员、写入失败重试和同一编号的正文冲突。`browser` 另测[界面](WEB.md#分块上传)重试和多个附件的独立进度。
+
+### 分块下载
+
+- 按[旧版样本](LEGACY.md#分块下载样本)请求 `GET /file/download/chunk?file_id=<UUID>&offset=<字节位置>`，参数顺序固定。请求头带 `Authorization: Bearer <登录票据>`、`X-LightChat-Uid` 和 `X-LightChat-Message`。后者是 1019 的 `message_id` 或 1030 的 `msg_id`。登录票据不放入 URL。
+- [文件服务](../server/FileServer/DownloadStore.cpp)逐块核对 Redis 票据，按消息主键查 MySQL，要求接收人是当前账号，双方与 `private_chat` 成员一致，且接收人保留有效联系人记录。发送人单删后，接收人仍可下载自己可见的历史文件。还需核对消息的 `unique_id`、[文件描述](WEBSOCKET.md#文件消息)和[上传元数据](../server/FileServer/UploadStore.cpp)中的发送人、名称、大小。只读 `uploads/<UUID>.bin`，不读取临时块，下载不依赖 Redis 的完成登记。
+- [成功应答](../server/FileServer/FileProtocol.cpp)有 `error=0`、`file_id`、`file_size`、`offset`、`data` 和 `complete`。偏移表示本次起点。每次最多返回 16 KiB 原始字节的 Base64。最后一块标记完成，起点等于或超过总长时返回空串和完成标记。响应均带 `Cache-Control: no-store`。
+- 参数错误返回 400，票据错误返回 401。非接收方、无权查看、消息与文件不符、文件缺失时统一返回 404。文件长度变化或读块失败返回 500。错误应答只含 `error`。
+- `auth` 验证身份、消息关联、单方删除、元数据不符、文件截短、缺失、非对齐偏移和重复取块。`browser` 验证[下载操作](WEB.md#分块下载)、失败重试和保存结果。另暂扣实际的上传和下载应答，验证[暂停与继续](WEB.md#暂停与继续)后的请求偏移、文件内容及发送次数。
 
 ### 单节点集成检查
 
@@ -90,9 +107,9 @@ python -B scripts/remote.py logs --tail 30
 四套检查均使用合成账号，核对各服务进程的输出是否包含本次生成的口令、令牌或正文标记。检查结束时停止本次启动的进程，回收临时目录。
 
 - `auth` 用一条预置历史记录验证 HTTP 登录、节点分配、TCP 鉴权、成员权限和错误返回。拒绝写入后，消息和游标应保持不变。[用户查找](LEGACY.md#查找用户样本)用合成数据核对完整 ID 优先、编号回退、双向关系、公开字段和缓存。[好友申请检查](LEGACY.md#提交好友申请样本)验证目标、私有备注、重复提交、反向申请、已处理记录与失败重试。[同节点通知](LEGACY.md#在线好友申请通知样本)核对 1011 的公开字段、更新内容和接收方。第十一名申请人也能触发通知。拒绝申请和写库失败时不推送。[申请分页](WEBSOCKET.md#好友申请分页)核对登录身份、非法游标、十人首屏、第十一人、空尾页和私人字段隔离。[审批检查](LEGACY.md#通过好友申请样本)验证接收人身份、最新申请、重复通过、双向备注隔离、软删除恢复和超大头像的应答。[自动建聊检查](LEGACY.md#通过后自动建聊样本)核对 1014 和历史的方向、时间、正文及编号。分别模拟第二条关系、私聊和确认消息写入失败，确认整个事务回滚且能重试。在一次性库中短暂关闭成员排序约束，核对旧库反序私聊的复用，再恢复成员顺序和约束。另覆盖空验证消息、反向通过和读过的历史。双方在线时核对 1015 的投递方向、申请人备注和已读位置，审批回滚或重复通过时不发通知。[备注检查](../scripts/auth_checks.py)覆盖 255 字节边界、重复保存、单向关系和写入失败。[删除检查](LEGACY.md#删除联系人样本)验证失败后原关系不变、重复删除、两端列表和历史可见范围、已读限制、禁止继续发送及重新审批复用原私聊。[个人信息检查](LEGACY.md#个人信息样本)验证字段隔离、名字字节数、性别、写库失败、同值重试、两份 Redis 缓存和超大头像的应答。[修改 ID 检查](LEGACY.md#修改-lightchat-id-样本)覆盖格式、同值跳过写入、占用、间隔 364 和 365 天、同时修改三项、新旧缓存及查找。用于模拟存储错误的触发器只在本轮临时库中创建。
-- `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。另验证历史应答只向发送方补充客户端标识，以及三条长文本按帧容量分页后仍完整。旧版输入和预期见[单节点样本](LEGACY.md)。
+- `protocol` 从空会话开始。[协议客户端](../scripts/protocol_checks.py) 通过网关分配的节点登录，核对在线推送、确认和 MySQL 存储的消息 ID、时间及内容。测试包括超过单次读取缓冲区的批量请求、同一消息重试、已读游标回退请求、断线重连和第三个账号的读取权限。另核对[会话预览](WEBSOCKET.md#会话末条预览)与最新编号、时间和未读数的对应关系，验证会话分页、长文字、单方删除与收发人不符的旧数据。检查历史应答只向发送方补充客户端标识，以及三条长文本按帧容量分页后仍完整。旧版输入和预期见[单节点样本](LEGACY.md)。
 - `websocket` 验证[浏览器消息映射和节点选择](WEBSOCKET.md)，使用两个 WebSocket 客户端检查确认、推送和断开清理。
-- `browser` 在两个隔离的浏览器上下文中检查 React 登录、联系人和文本互发，延后首个 ACK 验证重试去重。刷新并重新登录后核对[历史分页和未读计数](WEB.md#历史与未读)，与 MySQL 逐条比对。断开单个浏览器连接后核对[重连和离线补拉](WEB.md#心跳与重连)。另在临时库中预置双向好友和两条旧消息。在界面验证[删除联系人](WEB.md#删除联系人)的取消、失败和成功，再分别从查找结果与资料页[重新申请](LEGACY.md#单方删除后重新申请样本)。通过后核对旧私聊、各自的备注、未读和继续收发。再从[个人信息](WEB.md#个人信息)更新名字、性别和 LightChat ID，检查好友重新打开资料、按新旧 ID 查找和本人重新登录。另验证[头像更换](WEB.md#更换头像)的实际图片格式、裁剪范围、上传失败重试和重新登录后的图片，核对[好友头像](WEB.md#头像展示)的像素、缓存和缺图回退。用合成文件检查[附件预览](WEB.md#附件预览)的多选、拖放、移除、草稿隔离与禁止误发。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。加上 `--check-idle` 时还会空闲 62 秒，检查两个账号的心跳和原连接。
+- `browser` 在两个隔离的浏览器上下文中检查 React 登录、联系人和文本互发，延后首个 ACK 验证重试去重。刷新并重新登录后核对[历史分页和未读计数](WEB.md#历史与未读)，与 MySQL 逐条比对。断开单个浏览器连接后核对[重连和离线补拉](WEB.md#心跳与重连)。另在临时库中预置双向好友和两条旧消息。在界面验证[删除联系人](WEB.md#删除联系人)的取消、失败和成功，再分别从查找结果与资料页[重新申请](LEGACY.md#单方删除后重新申请样本)。通过后核对旧私聊、各自的备注、未读和继续收发。再从[个人信息](WEB.md#个人信息)更新名字、性别和 LightChat ID，检查好友重新打开资料、按新旧 ID 查找和本人重新登录。另验证[头像更换](WEB.md#更换头像)的实际图片格式、裁剪范围、上传失败重试和重新登录后的图片，核对[好友头像](WEB.md#头像展示)的像素、缓存和缺图回退。用合成文件检查[附件预览](WEB.md#附件预览)的多选、拖放、移除、草稿隔离与禁止误发，另验收上传、文件消息、历史和[分块下载](#分块下载)。可选 `--tunnel` 会让浏览器访问经过本机的 SSH 回环端口。加上 `--check-idle` 时还会空闲 62 秒，检查两个账号的心跳和原连接。
 - 多次写入一个 TCP 帧或一次写入多个帧，操作系统仍可能重新分段。`StreamFrame` 单测在内存中遍历固定字节流的所有切分位置，并覆盖逐字节输入、合并输入、最大正文、残缺帧、非法帧头及连接隔离。真实连接另验证非法帧头触发断开。
 
 复验 Release 时，依次运行 `python -B scripts/remote.py test --config Release`、`python -B scripts/remote.py auth --config Release`、`python -B scripts/remote.py protocol --config Release` 和 `python -B scripts/remote.py websocket --config Release`。四条命令复用同一构建目录，每次集成检查都独立初始化数据。

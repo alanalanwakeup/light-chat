@@ -26,7 +26,7 @@ python -B scripts/storage.py prepare
 | 7 | 8 | 甲 | 9 | 0 |
 | 8 | 7 | 乙 | 9 | 0 |
 
-初始消息表为空。成员按较小 UID 在前的顺序存放，同一对成员只允许一个私聊。`chat_message` 按 `(thread_id, sender_id, unique_id)` 去重，历史消息可保留 NULL。同一线程中两个发送者可分别使用相同的客户端消息 ID。
+初始消息表为空。成员按较小 UID 在前的顺序存放，同一对成员只允许一个私聊。`chat_message` 按 `(thread_id, sender_id, unique_id)` 去重，历史消息可保留 NULL。同一线程中两个发送者可分别使用相同的客户端消息 ID。[文件消息](WEBSOCKET.md#文件消息)沿用同一张表，`unique_id` 为文件 UUID，`content` 为紧凑的文件描述。带编号重试时核对原编号和正文，内容不一致则回滚，匹配时返回首次保存的时间。
 
 ## 从旧版升级
 

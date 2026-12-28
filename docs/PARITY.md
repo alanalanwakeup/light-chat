@@ -1,16 +1,16 @@
 # LightChat 旧版功能对照
 
-**已恢复附件选择、拖放和本地预览。** 附件和文字可保存在同一份草稿里。下一项是分块上传文件。
+**已恢复异地登录和普通断线提示。** 旧版已实现的操作中，只剩独立桌面客户端待恢复。
 
 | 已恢复 | 待恢复 | 旧版部分实现 | 旧版界面占位 |
 | --- | --- | --- | --- |
-| 38 项 | 9 项 | 6 项 | 4 项 |
+| 46 项 | 1 项 | 6 项 | 4 项 |
 
-按模块查看　[首次私聊](#联系人与首次私聊) · [联系人资料](WEB.md#联系人资料) · [修改备注](WEB.md#修改好友备注) · [查找用户](WEB.md#查找用户) · [删除联系人](WEB.md#删除联系人) · [提交申请](WEB.md#提交好友申请) · [在线通知](WEB.md#在线好友申请通知) · [新的朋友](WEB.md#新的朋友) · [通过申请](WEB.md#通过好友申请) · [通过后自动建聊](WEB.md#通过后自动建聊) · [通过通知](WEB.md#在线通过通知) · [重新申请](WEB.md#单方删除后重新申请) · [个人信息](#本人资料) · [邮箱验证码](#邮箱验证码) · [注册](#注册) · [忘记密码](#忘记密码) · [更换头像](#更换头像) · [附件预览](#附件预览) · [头像和附件](#头像和附件) · [会话与桌面端](#会话体验与桌面端) · [验收顺序](#建议恢复顺序)
+按模块查看　[首次私聊](#联系人与首次私聊) · [联系人资料](WEB.md#联系人资料) · [修改备注](WEB.md#修改好友备注) · [查找用户](WEB.md#查找用户) · [删除联系人](WEB.md#删除联系人) · [提交申请](WEB.md#提交好友申请) · [在线通知](WEB.md#在线好友申请通知) · [新的朋友](WEB.md#新的朋友) · [通过申请](WEB.md#通过好友申请) · [通过后自动建聊](WEB.md#通过后自动建聊) · [通过通知](WEB.md#在线通过通知) · [重新申请](WEB.md#单方删除后重新申请) · [个人信息](#本人资料) · [邮箱验证码](#邮箱验证码) · [注册](#注册) · [忘记密码](#忘记密码) · [更换头像](#更换头像) · [附件预览](#附件预览) · [分块上传](#分块上传) · [文件消息](#文件消息) · [分块下载](#分块下载) · [暂停与继续](#暂停与继续) · [会话末条预览](#会话末条预览) · [长会话分批显示](#长会话分批显示) · [会话未读总数](#会话未读总数) · [下线提示](#下线提示) · [会话与桌面端](#会话体验与桌面端) · [验收顺序](#建议恢复顺序)
 
 ## 范围与读法
 
-对照旧仓库 `lightchat` 的 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。新版以本仓库 `ddfd77bd0a157ab4a0f6fe34d91ccac0d88c9044` 为初始基准，已更新至 M6.20。以用户实际能执行的操作为单位，沿 Qt 控件、信号与槽、请求、服务分发、存储或推送、客户端回显逐项核对。旧版结论来自静态审查，未启动旧服务或投递邮件。新版另有[协议样本](LEGACY.md)、[浏览器验收](WEB.md#双账号联调)和[回归记录](../README.md#从干净目录验收)。
+对照旧仓库 `lightchat` 的 `88e31d777794675ea0a46ec3b41453f14fdd6d75`。新版以本仓库 `ddfd77bd0a157ab4a0f6fe34d91ccac0d88c9044` 为初始基准，已更新至 M6.28。以用户实际能执行的操作为单位，沿 Qt 控件、信号与槽、请求、服务分发、存储或推送、客户端回显逐项核对。旧版结论来自静态审查，未启动旧服务或投递邮件。新版另有[协议样本](LEGACY.md)、[浏览器验收](WEB.md#双账号联调)和[回归记录](../README.md#从干净目录验收)。
 
 - **A** 表示旧版已实现，新版已恢复。列出交互、时序或实现差异。
 - **B** 表示旧版已实现，新版尚未恢复。即使新版有部分代码，只要用户还不能完成该操作，就列在这里。
@@ -28,16 +28,16 @@
 | A03 | 分配聊天节点 | `StatusServer/StatusServiceImpl.cpp:65`。按连接数选节点，同负载时轮转，预留计数并签发令牌 | [StatusServer](../server/StatusServer/StatusServiceImpl.cpp)沿用该策略。[网关](../server/GateServer/WebProtocol.cpp)向浏览器提供节点路径 |
 | A04 | 连接聊天节点 | `logindialog.cpp:217` → 1005/1006 → `ChatServer/LogicSystem.cpp:289` 校验令牌 | [客户端](../web/src/gateway.ts)经 WebSocket 接入原 TCP 协议。[聊天节点](../server/ChatServer/LogicSystem.cpp)从 Redis 核验后绑定身份 |
 | A05 | 查看联系人和各自的备注 | `usermgr.cpp:143` 读取 1006 的 `friend_list`。`chatuserwid.cpp:33` 显示当前用户给对方的备注 | [资料映射](../web/src/gateway.ts)优先取 `remark`，无备注时回退到名字、LightChat ID 或编号。资料页可看 ID |
-| A06 | 加载会话列表 | `chatdialog.cpp:791`、`ChatServer/LogicSystem.cpp:927`。1025/1026 按会话 ID 翻页，带最新消息 ID 和未读数 | [loadThreads](../web/src/gateway.ts)加载各页并校验成员和游标。首屏预览差异见 B28 |
+| A06 | 加载会话列表 | `chatdialog.cpp:791`、`ChatServer/LogicSystem.cpp:927`。1025/1026 按会话 ID 翻页，带最新消息 ID 和未读数 | [loadThreads](../web/src/gateway.ts)加载各页并校验成员和游标。首屏预览见 [B28](#会话末条预览) |
 | A07 | 打开已有私聊 | `friendinfopage.cpp:356`、`chatdialog.cpp:1682`。从联系人跳转或从列表选中会话 | [会话页](../web/src/App.tsx)支持这两种入口。没有会话时见 B02 |
 | A08 | 发送文本、换行和 Unicode 表情 | `MessageTextEdit.cpp:86`、`chatpage.cpp:598`。Enter 发送，Shift + Enter 换行，1017 带文本数组 | [输入区](../web/src/App.tsx)保留快捷键。[发送逻辑](../web/src/messages.ts)每次发一条，长度上限为 5000 个 UTF-16 码元。Qt 跳过超过 1024 个码元的单段文本 |
 | A09 | 发送确认、超时和去重 | `chatpage.cpp:560`、`tcpmgr.cpp:449`、`ChatServer/MysqlDao.cpp:1081`。1018 确认，8 秒无应答标失败。存储按会话、发送人和客户端 ID 去重 | [消息状态](../web/src/messages.ts)等 15 秒，允许用原 ID 手动重试，并合并迟到的确认和历史 |
 | A10 | 在线收信和跨节点转发 | `ChatServer/LogicSystem.cpp:681` 先写库。同节点直接推 1019，跨节点经 `ChatServer/ChatServiceImpl.cpp:111` | [跨节点转发](../server/ChatServer/ChatServiceImpl.cpp)和[浏览器收信](../web/src/messages.ts)覆盖已有会话。接收方列表还没有该会话时见 B03 |
-| A11 | 历史分页和离线补拉 | `chatdialog.cpp:858`、`ChatServer/LogicSystem.cpp:1012`。1029/1030 按消息 ID 升序取，每页最多 10 条 | [历史解析](../web/src/history.ts)和[分页合并](../web/src/messages.ts)在打开会话时执行，刷新后重新登录可恢复历史。显示窗口见 B29 |
-| A12 | 每个会话的未读数 | `badgemgr.cpp:12`、`chatdialog.cpp:393`、`ChatServer/MysqlDao.cpp:789`。初始未读数叠加在线来信 | [列表角标](../web/src/App.tsx)显示未读，超过 99 显示 99+。导航栏总数见 B30 |
-| A13 | 自己的已读位置 | `chatdialog.cpp:532`、`ChatServer/MysqlDao.cpp:1043`。1039/1040 更新当前用户在本会话的游标，较旧的值不会覆盖新值 | [当前会话可见且同步完成时上报](../web/src/App.tsx)，[存储](../server/ChatServer/MysqlDao.cpp)保持单调。两版都没有逐条通知发送方对方已读 |
+| A11 | 历史分页和离线补拉 | `chatdialog.cpp:858`、`ChatServer/LogicSystem.cpp:1012`。1029/1030 按消息 ID 升序取，每页最多 10 条 | [历史解析](../web/src/history.ts)和[分页合并](../web/src/messages.ts)在打开会话时执行，刷新后重新登录可恢复历史。分批显示见 [B29](#长会话分批显示) |
+| A12 | 每个会话的未读数 | `badgemgr.cpp:12`、`chatdialog.cpp:393`、`ChatServer/MysqlDao.cpp:789`。初始未读数叠加在线来信 | [列表角标](../web/src/App.tsx)显示未读，超过 99 显示 99+。导航栏总数见 [B30](#会话未读总数) |
+| A13 | 自己的已读位置 | `chatdialog.cpp:532`、`ChatServer/MysqlDao.cpp:1043`。1039/1040 更新当前用户在本会话的游标，较旧的值不会覆盖新值 | [当前会话可见、位于底部且同步完成时上报](../web/src/App.tsx)，[存储](../server/ChatServer/MysqlDao.cpp)保持单调。两版都没有逐条通知发送方对方已读 |
 | A14 | 心跳和空闲清理 | `chatdialog.cpp:209` 每 10 秒发 1023，`tcpmgr.cpp:583` 处理 1024。`ChatServer/CServer.cpp:85` 定时清理超时会话 | [浏览器](../web/src/channel.ts)每 20 秒发一次，10 秒未获回复关闭连接。[服务端](../server/ChatServer/CServer.cpp)保留定时检查 |
-| A15 | 重复登录使旧会话下线 | `ChatServer/LogicSystem.cpp:402`、`ChatServer/ChatServiceImpl.cpp:176`、`mainwindow.cpp:126`。支持同节点和跨节点踢下线 | [收到 1021 后停止重连](../web/src/channel.ts)，[清空会话返回登录](../web/src/App.tsx)。提示文案差异见 B31 |
+| A15 | 重复登录使旧会话下线 | `ChatServer/LogicSystem.cpp:402`、`ChatServer/ChatServiceImpl.cpp:176`、`mainwindow.cpp:126`。支持同节点和跨节点踢下线 | [收到 1021 后停止重连](../web/src/channel.ts)，[清空会话返回登录](../web/src/App.tsx)。提示见 [B31](#下线提示) |
 
 ### 联系人与首次私聊
 
@@ -101,27 +101,62 @@ M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[�
 
 | 编号 | 操作 | 旧版依据 | 新版表现 |
 | --- | --- | --- | --- |
-| B23 | 选择多个附件、拖入文件、在输入框预览 | `chatpage.cpp:40`、`MessageTextEdit.cpp:80`、`MessageTextEdit.cpp:109`、`MessageTextEdit.cpp:209`。在光标处插入缩略图或文件图标。拖放依赖可解析的文件 URL | [输入区](WEB.md#附件预览)在文字上方按顺序预览，可多选、拖放和逐个移除。每个私聊保留各自的文字和附件。文件只在本地预览，有附件时暂不发送。见[固定样本](LEGACY.md#附件预览样本) |
+| B23 | 选择多个附件、拖入文件、在输入框预览 | `chatpage.cpp:40`、`MessageTextEdit.cpp:80`、`MessageTextEdit.cpp:109`、`MessageTextEdit.cpp:209`。在光标处插入缩略图或文件图标。拖放依赖可解析的文件 URL | [输入区](WEB.md#附件预览)在文字上方按顺序预览，可多选、拖放和逐个移除。每个私聊保留各自的文字和附件。选择后只在本地预览，手动上传见 B24。见[固定样本](LEGACY.md#附件预览样本) |
+
+### 分块上传
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B24 | 分块上传文件 | `fileclient.cpp:31`、`fileclient.cpp:72`、`chatpage.cpp:820`、`FileServer/LogicSystem.cpp:212`、`FileServer/LogicSystem.cpp:260`。POST `/file/upload/init` 取偏移，POST `/file/upload/chunk` 传 Base64 块。单文件 1 字节至 100 MiB，Qt 每块最多发送 16 KiB | [手动上传](WEB.md#分块上传)按服务端确认的字节显示进度，失败可重试。[文件服务](BUILD.md#分块上传)检查票据与归属，重复块不再写入。见[固定样本](LEGACY.md#分块上传样本) |
+
+### 文件消息
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B25 | 发文件和图片附件，在历史里显示文件气泡 | `chatpage.cpp:106`、`chatpage.cpp:686`、`chatpage.cpp:868`。上传完成后通过 1017 发包含 `msg_type=file`、文件 ID、名称和大小的 JSON 字符串。`tcpmgr.cpp:7` 识别确认、推送和历史，`FileBubble.cpp:8` 展示文件 | [文件消息](WEB.md#文件消息)等待上传完成后发送，核对上传记录和成员。两端展示文件名与大小，重试沿用原编号。图片也按文件显示。见[固定样本](LEGACY.md#文件消息样本) |
+
+### 分块下载
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B26 | 下载收到的文件并另存为 | `chatpage.cpp:405`、`fileclient.cpp:122`、`FileServer/LogicSystem.cpp:349`。GET `/file/download/chunk` 按偏移读取，写入 `.part` 后改名 | [接收方下载](WEB.md#分块下载)按消息核对权限，支持另存为、进度、失败重试和再次下载。无保存选择器时交给浏览器处理。见[固定样本](LEGACY.md#分块下载样本) |
+
+### 暂停与继续
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B27 | 在当前任务中暂停与继续 | `chatpage.cpp:425`、`chatpage.cpp:708`。上传重新询问服务端偏移，下载从任务记录的偏移继续。失败后有恢复操作 | [暂停与继续](WEB.md#暂停与继续)保留当前任务。继续上传时取服务端偏移，继续下载时沿用已写入的位置，忽略暂停前的迟到应答。见[固定样本](LEGACY.md#暂停与继续样本)。跨重启边界见 C06 |
+
+### 会话末条预览
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B28 | 登录后不点开会话也能看到末条内容 | `chatdialog.cpp:837`、`chatdialog.cpp:914` 依次加载各会话历史，`userdata.cpp:133` 保留最新消息，`chatuserwid.cpp:58` 取末条正文 | [会话列表](WEB.md#会话末条预览)直接使用 [1026 预览](WEBSOCKET.md#会话末条预览)，显示文字或文件名及时间，草稿优先。未打开的会话不因预览而请求历史或提交已读。见[固定样本](LEGACY.md#会话末条预览样本) |
+
+### 长会话分批显示
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B29 | 向上滚动分批显示更早消息 | `chatpage.cpp:25`、`chatpage.cpp:300`、`chatpage.cpp:322`、`chatpage.cpp:336`、`ChatView.cpp:57`。首屏和每批各 20 条。待确认消息另行显示，前插时按滚动范围变化补偿位置 | [长会话](WEB.md#长会话分批显示)按消息编号分批显示，前插时按原气泡的位置补偿。上滚阅读时保留新消息的未读数，回到底部后再同步。见[固定样本](LEGACY.md#长会话分批显示样本) |
+
+### 会话未读总数
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B30 | 在会话导航图标查看未读总数 | `badgemgr.cpp:54`、`chatdialog.cpp:148`、`statewidget.cpp:175`、`badgewidget.cpp:8`。汇总私聊未读，为零时隐藏，超过 99 显示 99+ | [会话图标](WEB.md#会话未读总数)使用全部会话的未读数，搜索和切换到联系人时仍然显示。等待已读确认期间保留未读，好友申请另计。见[固定样本](LEGACY.md#会话未读总数样本) |
+
+### 下线提示
+
+| 编号 | 操作 | 旧版依据 | 新版表现 |
+| --- | --- | --- | --- |
+| B31 | 区分异地登录和普通断线提示 | `tcpmgr.cpp:89`、`tcpmgr.cpp:550`、`mainwindow.cpp:126`、`mainwindow.cpp:132`。分别提示账号已在别处登录或连接断开 | [登录页](WEB.md#下线提示)在收到匹配本人的 1021 时提示异地登录。普通断线先重连，失败后提示连接断开。主动退出不显示错误。见[固定样本](LEGACY.md#下线提示样本) |
 
 ## B　旧版已实现，新版尚未恢复
-
-### 头像和附件
-
-| 编号 | 操作 | 旧版依据 | 新版缺口 |
-| --- | --- | --- | --- |
-| B24 | 分块上传文件 | `fileclient.cpp:31`、`FileServer/LogicSystem.cpp:212`。POST `/file/upload/init` 取偏移，POST `/file/upload/chunk` 传 Base64 块。单文件 1 字节至 100 MiB，Qt 每块最多发送 16 KiB | 已有加入草稿时的大小检查，缺服务端分块接口、任务管理和上传进度 |
-| B25 | 发文件和图片附件，在历史里显示文件气泡 | `chatpage.cpp:106`、`chatpage.cpp:686`。上传完成才通过 1017 发包含 `msg_type=file`、文件 ID、名称和大小的 JSON 字符串。`tcpmgr.cpp:7` 解析确认、推送和历史 | [历史和推送解析](../web/src/history.ts)只保留文本，[消息气泡](../web/src/App.tsx)直接显示文本，未识别附件 |
-| B26 | 下载收到的文件并另存为 | `chatpage.cpp:405`、`fileclient.cpp:122`、`FileServer/LogicSystem.cpp:349`。GET `/file/download/chunk` 按偏移读取，写入 `.part` 后改名 | 缺可下载气泡、保存位置选择、进度及失败提示 |
-| B27 | 在当前任务中暂停与继续 | `chatpage.cpp:425`、`chatpage.cpp:708`。上传重新询问服务端偏移，下载从任务记录的偏移继续。失败后有恢复操作 | 缺传输任务和暂停、恢复交互。跨重启边界见 C06 |
 
 ### 会话体验与桌面端
 
 | 编号 | 操作 | 旧版依据 | 新版缺口 |
 | --- | --- | --- | --- |
-| B28 | 登录后不点开会话也能看到末条内容 | `chatdialog.cpp:837`、`chatdialog.cpp:914` 依次加载各会话历史，`chatuserwid.cpp:58` 取末条消息 | [会话预览](../web/src/App.tsx)在尚未同步的会话上显示「已有消息」。恢复时只需获得末条预览，不必预取全部历史 |
-| B29 | 向上滚动分批显示更早消息 | `chatpage.cpp:25`、`chatpage.cpp:336`、`ChatView.cpp:57`。先渲染最近 20 条，滚到顶部再从缓存前插最多 20 条并维持位置 | 具备网络分页，但 [React](../web/src/App.tsx)渲染已加载的所有消息，尚无分批显示和前插定位 |
-| B30 | 在会话导航图标查看未读总数 | `badgemgr.cpp:54`、`chatdialog.cpp:148`。汇总全部私聊未读，和每行角标联动 | [导航](../web/src/Tools.tsx)没有总数，切到联系人时看不到聊天未读汇总 |
-| B31 | 区分异地登录和普通断线提示 | `mainwindow.cpp:126` 分别提示账号已在别处登录或连接断开 | [返回登录页](../web/src/App.tsx)统一提示连接断开。1021 已停止重连，仍缺专门提示 |
 | B32 | 启动独立桌面客户端 | `llfcchat.pro:12`、`main.cpp:38`。Qt Widgets 桌面程序，可切换登录、注册、重置和聊天窗口 | 目前交付浏览器前端，缺桌面发行物。旧工程有构建目标，未据此认定存在可分发的安装包 |
 
 ## C　旧版仅部分实现
@@ -131,7 +166,7 @@ M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[�
 | C01 | 好友申请结果反馈 | `applyfriend.cpp:81` 发出即关闭，`tcpmgr.cpp:358` 仅记录 1010 成败，未回传给申请表单 | 新版已随 B09 补齐。等待 1010 后显示结果，失败保留输入，可重试 |
 | C02 | 登录时恢复全部好友申请 | `ChatServer/LogicSystem.cpp:919` 固定取起点 0、上限 10。`ChatServer/MysqlDao.cpp:708` 按申请人取最新记录，再按记录 ID 升序截取。未见后续分页请求 | 新版已随 B11 补齐。[分页](WEBSOCKET.md#好友申请分页)用新增的 1047/1048 从登录页末尾继续读取。已验证十一名申请人、更新交错、刷新和换号 |
 | C03 | 独立的搜索成功页和申请列表页 | `findsuccessdlg.cpp:47` 和 `applyfriendpage.cpp:83` 有实现。当前 `searchlist.cpp:130` 直接打开申请框或跳转私聊，`contactuserlist.cpp:298` 从分组进入详情。未找到独立申请列表页切换信号的发射处 | 以能到达的 B08、B11 流程验收，避免重复建设页面 |
-| C04 | 通过聊天 TCP 传文件 | `ChatServer/LogicSystem.cpp:279` 注册 1031 至 1036 对应的三个请求处理函数，Qt 的 `global.h:57` 声明编号。实际文件任务连接 `FileClient` 的 HTTP 信号，`TcpMgr` 未接这三类应答 | 新版只保留编号。先按 B24 至 B26 对齐正在使用的 HTTP 流程 |
+| C04 | 通过聊天 TCP 传文件 | `ChatServer/LogicSystem.cpp:279` 注册 1031 至 1036 对应的三个请求处理函数，Qt 的 `global.h:57` 声明编号。实际文件任务连接 `FileClient` 的 HTTP 信号，`TcpMgr` 未接这三类应答 | 新版只保留编号。B24 至 B26 沿用实际使用的 HTTP 流程 |
 | C05 | 聊天记录内直接看图 | `MessageTextEdit.cpp:109` 能预览图片，`PictureBubble.cpp:8` 有图片气泡类。`chatpage.cpp:401` 和 `chatpage.cpp:686` 实际使用 `FileBubble`，未找到创建 `PictureBubble` 的调用 | 恢复图片作为附件发送。独立图片消息和大图查看需另定范围 |
 | C06 | 重启后续传 | 文件服务保留分块偏移，但 `chatpage.cpp:700` 新发送生成新 ID，`chatpage.cpp:472` 新下载会清理既有临时文件，未找到重启后还原任务的路径 | 按 B27 验收当前任务内的恢复，不承诺跨重启 |
 
@@ -159,14 +194,14 @@ M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[�
 | 范围 | 旧版 | 新版 |
 | --- | --- | --- |
 | GateServer HTTP | `/user_login`、`/get_varifycode`、`/user_register`、`/reset_pwd`。另有开发用的 `/get_test`、`/test_procedure` | [业务路由](../server/GateServer/LogicSystem.cpp)已接 `/user_login`、`/get_varifycode`、`/user_register` 和 `/reset_pwd`，另有 WebSocket 升级。测试路由不列入恢复目标 |
-| FileServer HTTP | B21 至 B26 使用 5 个文件和头像接口，另有 `/health` | [FileServer](../server/FileServer/FileServer.cpp) 已接 `/avatar/upload` 和限头像的 `/media/get`，附件接口尚未接入 |
+| FileServer HTTP | B21 至 B26 使用 5 个文件和头像接口，另有 `/health` | [FileServer](../server/FileServer/FileServer.cpp) 已接 `/avatar/upload`、限头像的 `/media/get`、`/file/upload/init`、`/file/upload/chunk` 和 `/file/download/chunk` |
 | ChatServer TCP | `ChatServer/LogicSystem.cpp:238` 注册 17 种请求，其中 14 种能在 Qt 找到发送调用，另 3 种见 C04 | [聊天分发](../server/ChatServer/LogicSystem.cpp)与 [WebSocket 请求白名单](../server/GateServer/WebProtocol.cpp)均有 15 种。React 已接入 1005、1007、1009、1013、1017、1023、1025、1027、1029、1037、1039、1041、1043、1045 和新版扩展 1047 |
-| 主动推送 | 1011 申请、1015 通过、1019 文本、1021 下线 | [网关](../server/GateServer/WebProtocol.cpp)和[客户端](../web/src/channel.ts)已接 1011、1015、1019 和 1021 |
+| 主动推送 | 1011 申请、1015 通过、1019 文本和文件、1021 下线 | [网关](../server/GateServer/WebProtocol.cpp)和[客户端](../web/src/channel.ts)已接 1011、1015、1019 和 1021 |
 | gRPC | 节点分配、验证码、跨节点申请、通过、文本和踢下线。`StatusService.Login` 有实现，聊天登录主路径直接查 Redis | 已接 `GetVarifyCode`、`GetChatServer`、`NotifyAddFriend`、`NotifyAuthFriend`、`NotifyTextChatMsg`、`NotifyKickUser`，保留 `StatusService.Login`。其余定义见 [message.proto](../proto/message.proto)，服务能力需核对实际注册与调用 |
 
 ## 建议恢复顺序
 
-下表按依赖关系分组，每次只恢复一个可独立验收的操作。先固定旧行为的输入和输出，再实现并复跑相应的单元测试与集成测试。前五组已验收。
+下表按依赖关系分组，每次只恢复一个可独立验收的操作。先固定旧行为的输入和输出，再实现并复跑相应的单元测试与集成测试。前七组已验收。
 
 | 顺序 | 对应缺口 | 验收场景 |
 | --- | --- | --- |
@@ -175,8 +210,8 @@ M6.15 已恢复 B18，详见[固定样本](LEGACY.md#邮箱验证码样本)和[�
 | 3 | B09 至 B15、B07 | 已验证提交、取消、重复申请、失败重试、在线通知、离线补取、十一名申请人的分页和角标，以及通过后的双向备注、角标变化和失败回滚。已核对建聊、两种成员顺序下的会话复用、初始消息、历史和未读。已验证同节点和跨节点通过通知、投递失败后重连补取。单方删除后从查找结果或资料页重新申请，验证通过后复用原私聊并继续收发。确认删除后本方联系人、会话和未读角标消失，对方仍可查看历史 |
 | 4 | B16、B17 | 已核对本人名字、性别、ID 冲突、365 天边界和缓存更新。好友刷新后看到新资料，原备注与私聊不变 |
 | 5 | B18 至 B20 | 已验证隔离收件、重发、过期、拒收、限频、注册重试、重复邮箱、新账号登录、重置身份不匹配、写入失败重试、旧票据失效和新旧口令登录。未向真实地址发信 |
-| 6 | B21 至 B27 | 已验证头像上传、下载、缓存与更新，以及本地附件预览和单文件大小边界。后续验证分块传输、暂停、恢复、历史下载、文件内容一致性和访问权限 |
-| 7 | B28 至 B31 | 多会话冷启动核对预览、未读汇总，长历史上滚不跳位。区分异地登录、普通断线和主动退出 |
+| 6 | B21 至 B27 | 已验证头像上传、下载、缓存与更新，以及附件预览、上传、大小边界、失败重试、归属、落盘内容、文件消息、历史、下载权限、下载内容及当前任务内的暂停与继续 |
+| 7 | B28 至 B31 | 已验证多会话预览、推送与重连、长会话上滚定位、已读时机和会话未读总数。同节点及跨节点重复登录、普通断线恢复、重试耗尽和主动退出均已核对提示 |
 | 8 | B32 | 确定目标平台后打包，在独立环境启动桌面端，验证登录、跨节点互发、重开恢复和退出 |
 
 C 类只复现已经可用的部分，D 类不单独安排开发。完成一项后更新对应条目和验收证据，保留其余缺口。
