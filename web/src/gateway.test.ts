@@ -1290,6 +1290,87 @@ describe('联系人资料', () => {
     })
 })
 
+describe('分块下载', () => {
+  const file = { id: '11111111-2222-4333-8444-555555555555', name: '记录.bin', size: 16387 }
+  const first = Uint8Array.from({ length: 16384 }, (_, i) => i % 256)
+  const answer = (offset: number, changes = {}) => response({
+    error: 0, file_id: file.id, file_size: file.size, offset, complete: offset === 16384,
+    data: offset ? 'AP9B' : btoa(String.fromCharCode(...first)), ...changes,
+  })
+  function picker() {
+    const writer = { write: vi.fn(), close: vi.fn(), abort: vi.fn().mockResolvedValue(undefined) }
+    vi.stubGlobal('showSaveFilePicker', vi.fn(async () => ({ createWritable: async () => writer })))
+    return writer
+  }
+
+  it('按消息和接收方票据取块，只在写完末块后提交，失败从最后写入位置重试', async () => {
+    const session = await connect()
+    const writer = picker()
+    const task = session.downloads!.task(8, 41, file)
+    http.mockResolvedValueOnce(answer(0)).mockRejectedValueOnce(new Error()).mockResolvedValueOnce(answer(16384))
+    await task.start()
+    expect(task.current()).toEqual({ state: 'failed', offset: 16384 })
+    expect(writer.close).not.toHaveBeenCalled()
+    await task.start()
+    expect(task.current()).toEqual({ state: 'saved', offset: 16387 })
+    expect(writer.write.mock.calls).toEqual([[first], [Uint8Array.of(0, 255, 65)]])
+    expect(writer.close).toHaveBeenCalledOnce()
+    const calls = http.mock.calls.slice(1)
+    expect(calls.map(([url]) => url)).toEqual([0, 16384, 16384].map(offset =>
+      '/file/download/chunk?file_id=' + file.id + '&offset=' + offset))
+    for (const [, options] of calls) {
+      expect(options).toMatchObject({ redirect: 'error', mode: 'same-origin', headers: {
+        'X-LightChat-Uid': '7', 'X-LightChat-Message': '41', Authorization: 'Bearer ' + ticket.token,
+      } })
+    }
+    session.close()
+  })
+
+  it('编号、总长、位置、结束标志或编码异常时不写入，不生成残缺文件', async () => {
+    const session = await connect()
+    const writer = picker()
+    const task = session.downloads!.task(8, 41, file)
+    for (const invalid of [
+      { ok: false }, answer(0, { file_id: 'other' }), answer(0, { error: 1 }), answer(0, { file_size: 1 }),
+      answer(0, { offset: 1 }), answer(0, { complete: true }), answer(0, { data: 'bad!' }),
+      answer(0, { data: '' }), answer(0, { data: 'AA==' }),
+    ]) {
+      http.mockResolvedValueOnce(invalid)
+      await task.start()
+      expect(task.current()).toEqual({ state: 'failed', offset: 0 })
+    }
+    expect(writer.write).not.toHaveBeenCalled()
+    for (const changes of [{ complete: false }, { data: 'AP9BAA==' }, { data: 'AP8=' }]) {
+      if (!task.current().offset) http.mockResolvedValueOnce(answer(0))
+      http.mockResolvedValueOnce(answer(16384, changes))
+      await task.start()
+      expect(task.current()).toEqual({ state: 'failed', offset: 16384 })
+    }
+    expect(writer.write).toHaveBeenCalledOnce()
+    expect(writer.close).not.toHaveBeenCalled()
+    session.close()
+    expect(writer.abort).toHaveBeenCalledOnce()
+  })
+
+  it('超时可重试，退出后取消请求并丢弃临时文件', async () => {
+    const session = await connect()
+    const writer = picker()
+    const task = session.downloads!.task(8, 41, file)
+    for (const stop of ['超时', '退出']) {
+      http.mockImplementationOnce((_, init) => new Promise((_, reject) =>
+        init.signal.addEventListener('abort', () => reject(new Error()))))
+      const pending = task.start()
+      await vi.advanceTimersByTimeAsync(0)
+      if (stop === '超时') await vi.advanceTimersByTimeAsync(15000)
+      else session.close()
+      await pending
+      expect(http.mock.calls.at(-1)![1].signal.aborted).toBe(true)
+    }
+    expect(writer.abort).toHaveBeenCalledOnce()
+    expect(writer.close).not.toHaveBeenCalled()
+  })
+})
+
 describe('分块上传', () => {
   const id = '11111111-2222-4333-8444-555555555555'
   const size = 16387

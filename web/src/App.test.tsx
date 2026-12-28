@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { App } from './App'
+import { Downloads } from './downloads'
 import { TextChat } from './messages'
 import type { Account, ApplicationList, ChatClient, Conversation, Session } from './client'
 
@@ -1668,6 +1669,47 @@ describe('桌面导航与输入工具', () => {
 })
 
 describe('会话', () => {
+  it('仅接收方有下载入口，取消另存为不取块，切换私聊后保留任务，保存后可再次下载', async () => {
+    const { enter, user, session, client, conversations } = setup()
+    const file = { id: '11111111-2222-4333-8444-555555555555', name: '记录:1?.bin', size: 3 }
+    const message = { id: 41, file, mine: false, time: '10:00', text: '' }
+    const pending = deferred<void>()
+    const writer = { write: vi.fn(), close: vi.fn() }
+    const picker = vi.fn().mockRejectedValueOnce(new DOMException('', 'AbortError'))
+      .mockResolvedValue({ createWritable: async () => writer })
+    vi.stubGlobal('showSaveFilePicker', picker)
+    try {
+      const read = vi.fn(async () => {
+        await pending.promise
+        return { error: 0, file_id: file.id, offset: 0, file_size: 3, complete: true, data: 'AP9B' }
+      })
+      conversations.mockResolvedValue([{ ...threads[0], messages: [message, { ...message, mine: true, id: 42 }] }, threads[1]])
+      client.login.mockResolvedValueOnce({ ...session(), downloads: new Downloads(read) })
+      await enter()
+      await user.click(await screen.findByRole('button', { name: '下载' }))
+      expect(picker).toHaveBeenCalledWith({ suggestedName: '记录_1_.bin' })
+      expect(read).not.toHaveBeenCalled()
+      await user.click(button('下载'))
+      await user.click(button('暂停下载'))
+      expect(button('继续下载')).toBeEnabled()
+      await user.click(button(/Lin/))
+      expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
+      await user.click(button(/朋友甲/))
+      expect(screen.getByRole('progressbar', { name: '下载进度' })).toHaveValue(0)
+      await user.click(button('继续下载'))
+      expect(picker).toHaveBeenCalledTimes(2)
+      await act(async () => pending.resolve())
+      expect(writer.close).toHaveBeenCalledOnce()
+      expect(screen.getByText('已下载')).toBeVisible()
+      await user.click(button('再次下载'))
+      expect(read).toHaveBeenCalledTimes(3)
+      expect(writer.write).toHaveBeenCalledTimes(2)
+      expect(writer.close).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('自动上传中切换私聊，完成后只向原私聊发送文件且不覆盖新草稿', async () => {
     const { enter, user, session, client } = setup()
     const current = session()
