@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { gateway } from './gateway'
+import { SessionReplaced } from './client'
 import { fileContent, messageFile } from './attachments'
 import { historyPage } from './history'
 
@@ -224,6 +225,16 @@ describe('网关登录', () => {
     socket.reply(1006, { ...login, ...override })
     await expect(connecting).rejects.toThrow()
     expect(socket.close).toHaveBeenCalledOnce()
+  })
+
+  it('等待鉴权应答时也能区分本人的下线通知和一般登录失败', async () => {
+    const pending = start()
+    await flush()
+    socket.open()
+    socket.reply(1021, { uid: 7, error: 0 })
+    await expect(pending).rejects.toBeInstanceOf(SessionReplaced)
+    expect(socket.close).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('登录被取消后不接收迟到的应答', async () => {
@@ -2300,6 +2311,7 @@ describe('心跳与重连', () => {
       socket.onclose?.()
     }
     expect(session.closed.aborted).toBe(true)
+    expect(session.closed.reason).not.toBeInstanceOf(SessionReplaced)
     expect(vi.getTimerCount()).toBe(0)
     expect(http).toHaveBeenCalledOnce()
   })
@@ -2348,18 +2360,57 @@ describe('心跳与重连', () => {
       socket.reply(1006, { ...login, ...fields })
       await flush()
       expect(session.closed.aborted).toBe(true)
+      expect(session.closed.reason).not.toBeInstanceOf(SessionReplaced)
       expect(socket.close).toHaveBeenCalledOnce()
       expect(vi.getTimerCount()).toBe(0)
     })
 
-  it('收到下线通知后不争抢登录', async () => {
+  it.each(['在线', '重连鉴权', '重连加载列表'])('%s时收到下线通知后不争抢登录，随后断开不覆盖原因', async phase => {
     const { session } = await ready()
-    const first = socket
-    socket.reply(1021, { uid: 7, error: 0 })
+    if (phase !== '在线') {
+      socket.onclose?.()
+      await vi.advanceTimersByTimeAsync(1000)
+      socket.open()
+      if (phase === '重连加载列表') {
+        socket.reply(1006, login)
+        await flush()
+        expect(socket.last().id).toBe(1025)
+      }
+    }
+    const current = socket
+    const close = current.onclose!
+    current.reply(1021, { uid: 7, error: 0 })
+    close()
     await vi.advanceTimersByTimeAsync(60000)
-    expect(socket).toBe(first)
+    expect(socket).toBe(current)
+    expect(current.close).toHaveBeenCalledOnce()
     expect(session.closed.aborted).toBe(true)
+    expect(session.closed.reason).toBeInstanceOf(SessionReplaced)
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each([null, { uid: 7 }, { error: 0 }, { error: 1, uid: 7 },
+    { error: '0', uid: 7 }, { error: 0, uid: '7' }, { error: 0, uid: 8 }])(
+    '异常下线通知沿用协议错误处理，不声称异地登录（用例 %#）', async body => {
+      const { session } = await ready()
+      socket.reply(1021, body)
+      expect(session.closed.aborted).toBe(true)
+      expect(session.closed.reason).not.toBeInstanceOf(SessionReplaced)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+  it('重连成功后旧连接迟到的下线通知不影响新连接', async () => {
+    const { session } = await ready()
+    const late = socket.onmessage!
+    socket.onclose?.()
+    await reconnect()
+    socket.reply(1026, page)
+    await flush()
+    late({ data: JSON.stringify({ id: 1021, body: { uid: 7, error: 0 } }) })
+    expect(session.closed.aborted).toBe(false)
+    expect(session.connection!.online()).toBe(true)
+    expect(socket.close).not.toHaveBeenCalled()
+    session.close()
   })
 
   it('首次加载超时后自动恢复列表，随后能重新订阅会话', async () => {

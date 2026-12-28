@@ -235,6 +235,7 @@ async function verifyReconnect(left, right, pages, cursors, pushes) {
   assert.equal(cursors.at(-1), last)
   assert.equal(pages.at(-1).size, 1)
   await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  assert.equal(await right.locator('.login, .reconnecting').count(), 0)
   step(24)
   await click(right, '发送消息')
   await visible(log.getByText('已发送', { exact: true }).nth(1))
@@ -1974,6 +1975,24 @@ async function verifyUnreadTotals(page) {
   step(112)
 }
 
+async function verifyDisconnect(page, retries) {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await login(page, 'eight', input.eight)
+  await visible(button(page, /乙/))
+  // 正常登录后才开始拦截。每次重连都等浏览器发出鉴权请求再断开。
+  retries.block = true
+  const receiver = [...sockets.keys()].at(-1)
+  receiver.destroy()
+  await visible(page.getByText('正在重连…', { exact: true }))
+  assert.equal(await page.locator('.login').count(), 0)
+  await button(page, '登录').waitFor({ state: 'visible', timeout: 45000 })
+  await signedOut(page, '八号', '乙')
+  assert.equal(retries.count, 5)
+  assert.equal(await page.getByRole('alert').textContent(), '连接已断开，请重新登录。')
+  await shot(page, 'mobile-disconnected')
+  step(113)
+}
+
 async function check(browser) {
   const options = { viewport: { width: 1280, height: 800 }, locale: 'zh-CN' }
   const [left, right] = await Promise.all([browser.newPage(options), browser.newPage(options)])
@@ -1992,7 +2011,15 @@ async function check(browser) {
   let dropFileAck = true
   let confirmations = 0
   let offlineNotice = false
+  const retries = { block: false, count: 0 }
   await left.routeWebSocket('**/ws/*', client => {
+    if (retries.block) {
+      client.onMessage(frame => {
+        if (JSON.parse(frame).id === 1005) retries.count++
+        return client.close()
+      })
+      return
+    }
     const upstream = client.connectToServer()
     client.onMessage(frame => {
       const { id, body } = JSON.parse(frame)
@@ -2250,6 +2277,7 @@ async function check(browser) {
   await click(left, '账号设置')
   await click(left, '退出登录')
   await signedOut(left, '七号', newRemark)
+  assert.equal(await left.getByRole('alert').count(), 0)
   await login(left, 'seven', input.eight)
   await visible(left.getByRole('alert'))
   await signedOut(left, '七号', newRemark)
@@ -2262,6 +2290,7 @@ async function check(browser) {
   await click(right, '退出登录')
   await right.context().setOffline(false)
   await signedOut(right, '八号', '乙')
+  assert.equal(await right.getByRole('alert').count(), 0)
   step(27)
   await login(left, 'eight', input.eight)
   await home(left, '八号', '乙')
@@ -2277,8 +2306,10 @@ async function check(browser) {
   await login(right, 'eight', input.eight)
   await home(right, '八号', '乙')
   await signedOut(left, '八号', '乙')
-  await visible(left.getByText('连接已断开，请重新登录。', { exact: true }))
   assert(offlineNotice)
+  assert.equal(await left.getByRole('alert').textContent(), '账号已在别处登录，请重新登录。')
+  assert.equal(await left.getByLabel('邮箱', { exact: true }).inputValue(), '')
+  await shot(left, 'replaced')
   await visible(right.getByRole('log').getByText(input.messages.at(-1), { exact: true }))
   assert.deepEqual(await right.getByRole('log').locator('p').allTextContents(), input.messages)
   assert.equal(sockets.size, 1)
@@ -2330,8 +2361,9 @@ async function check(browser) {
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
   await verifyUnreadTotals(left)
+  await verifyDisconnect(left, retries)
   assert.equal(errors, 0)
-  step(113)
+  step(114)
 }
 
 let browser

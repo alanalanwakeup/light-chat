@@ -30,10 +30,10 @@ BROWSER_STEPS = [
     "仅八号断线，七号的离线消息已获服务端确认",
     "重连后按断线前游标补拉，保留草稿且无重复消息",
     "重连后双方能继续对话，已读状态同步",
-    "退出后错误登录无旧账号信息",
-    "重连期间退出清空旧账号信息",
+    "主动退出无断线提示，随后错误登录无旧账号信息",
+    "重连期间退出清空旧账号信息且不报断线",
     "切换账号后清空草稿与搜索",
-    "重复登录后旧浏览器收到 1021 并返回登录页，新浏览器恢复完整历史",
+    "重复登录后旧浏览器收到 1021 并提示账号已在别处登录，新浏览器恢复完整历史",
     "七号重新登录后仍能看到自己修改的备注",
     "十号与七号没有会话，单向好友无法发起私聊或修改备注",
     "十号查找单向好友不跳转，查找七号发起首次私聊，资料页复用同一会话",
@@ -117,6 +117,7 @@ BROWSER_STEPS = [
     "桌面切换后重开首屏恢复二十条，前插后仍保留草稿和阅读位置",
     "窄屏多会话合计一百条未读，筛选和切到桌面联系人仍显示 99+",
     "读完两条的会话后总数回到 98，退出后清空",
+    "普通断线后五次重连失败，窄屏登录页面只提示连接已断开",
     "浏览器无页面异常",
 ]
 
@@ -233,7 +234,7 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
             result = subprocess.run(["nice", "-n", "10", "node", "--input-type=module", "-e", BROWSER_CHECKS],
                                     input=json.dumps(payload).encode(), cwd=work, env=env,
                                     pass_fds=(reader.fileno(),), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    timeout=195 if check_idle else 125)
+                                    timeout=255 if check_idle else 185)
         finally:
             inbox.forward = None
     for step, label in enumerate(BROWSER_STEPS, start=1):

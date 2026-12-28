@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { App } from './App'
 import { Downloads } from './downloads'
 import { TextChat } from './messages'
-import type { Account, ApplicationList, ChatClient, Conversation, Session } from './client'
+import { SessionReplaced, type Account, type ApplicationList, type ChatClient, type Conversation, type Session } from './client'
 
 const account: Account = { id: 7, name: '测试用户' }
 const threads: Conversation[] = [
@@ -2293,6 +2293,41 @@ describe('会话', () => {
     expect(screen.getByRole('log')).toHaveTextContent('早上好')
   })
 
+  it.each(['登录中', '订阅前', '聊天中'])('%s收到异地登录提示，重新输入时清除，主动退出后不再显示', async phase => {
+    const { client, session, user, enter } = setup()
+    const controller = new AbortController()
+    if (phase === '登录中') client.login.mockRejectedValueOnce(new SessionReplaced())
+    else client.login.mockResolvedValueOnce({ ...session(), closed: controller.signal })
+    if (phase === '订阅前') controller.abort(new SessionReplaced())
+    await enter()
+    if (phase === '聊天中') {
+      await screen.findByRole('log')
+      await user.type(draft(), '待编辑')
+      act(() => controller.abort(new SessionReplaced()))
+    }
+    expect(await screen.findByRole('alert')).toHaveTextContent('账号已在别处登录，请重新登录。')
+    expect(screen.queryByRole('log')).not.toBeInTheDocument()
+    expect(password()).toHaveValue('')
+    await user.type(email(), 'x')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await enter()
+    expect(await screen.findByLabelText('消息草稿')).toHaveValue('')
+    await user.click(button('账号设置'))
+    await user.click(button('退出登录'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('离开页面时关闭会话，返回登录页不显示断线错误', async () => {
+    const { client, enter } = setup()
+    await enter()
+    await screen.findByRole('log')
+    const current = await client.login.mock.results[0].value
+    fireEvent(window, new Event('pagehide'))
+    expect(current.closed.aborted).toBe(true)
+    expect(email()).toHaveValue('')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('断线后清空草稿和搜索，再次登录失败不显示旧用户', async () => {
     const { client, user, enter } = setup()
     await enter()
@@ -2301,7 +2336,7 @@ describe('会话', () => {
     await user.type(draft(), '旧草稿')
     const old = await client.login.mock.results[0].value
     act(() => old.close())
-    expect(await screen.findByRole('alert')).toHaveTextContent('连接已断开')
+    expect(await screen.findByRole('alert')).toHaveTextContent('连接已断开，请重新登录。')
     client.login.mockRejectedValueOnce(new Error())
     await enter()
     expect(await screen.findByRole('alert')).toHaveTextContent('登录失败')
