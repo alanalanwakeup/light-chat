@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { gateway } from './gateway'
+import { fileContent, messageFile } from './attachments'
+import { historyPage } from './history'
 
 const credentials = { email: 'user@example.invalid', password: 'example' }
 const ticket = { uid: 7, error: 0, token: 'sample', ws_path: '/ws/node_a' }
@@ -310,6 +312,76 @@ async function ready(info: typeof login & Record<string, unknown> = login) {
   const messages = async () => (await session.conversations())[0].messages
   return { session, chat: session.messaging!, messages }
 }
+
+describe('文件消息', () => {
+  const file = { id: '11111111-2222-4333-8444-555555555555', name: '记录.bin', size: 16387 }
+  const content = '{"file_id":"11111111-2222-4333-8444-555555555555","file_name":"记录.bin","file_size":16387,"msg_type":"file"}'
+  const entry = { ...row, content, unique_id: file.id, file_id: file.id }
+
+  it('Qt 文件描述只在编号和元数据有效时显示为附件', () => {
+    expect(fileContent(file)).toBe(content)
+    expect(messageFile(content, file.id)).toEqual(file)
+    for (const bad of [{ file_id: 'other' }, { file_name: '../x' }, { file_name: 1 }, { file_size: 0 },
+      { file_size: 1.5 }, { file_size: 104857601 }, { msg_type: 'image' }, { url: 'x' }]) {
+      expect(messageFile(JSON.stringify({ ...JSON.parse(content), ...bad }), file.id)).toBeUndefined()
+    }
+    expect(messageFile(content, undefined)).toBeUndefined()
+    expect(messageFile('{', file.id)).toBeUndefined()
+  })
+
+  it('一次提交的文字和多个附件按顺序独立确认，错误应答只影响对应的文件', async () => {
+    const { session, chat, messages } = await ready()
+    const picture = { id: '21111111-2222-4333-8444-555555555555', name: '湖面.png', size: 1 }
+    expect(chat.send(9, '先看', [file, file])).toBe(false)
+    expect(chat.send(9, '先看', [file, { ...picture, size: 0 }])).toBe(false)
+    expect(chat.send(9, '先看', [file, picture])).toBe(true)
+    const [first, second, third] = socket.send.mock.calls.slice(-3).map(([frame]) => JSON.parse(frame))
+    expect(second).toEqual({ id: 1017, body: { fromuid: 7, touid: 8, thread_id: 9,
+      text_array: [{ unique_id: file.id, content }] } })
+    expect((await messages()).map(m => m.file ?? m.text)).toEqual(['先看', file, picture])
+    socket.reply(1018, { ...ack(third, 43), chat_datas: [{ ...ack(third, 43).chat_datas[0], file_id: picture.id }] })
+    socket.reply(1018, { error: 1013, fromuid: 7, touid: 8, thread_id: 9, unique_id: file.id })
+    socket.reply(1018, ack(first))
+    expect(await messages()).toMatchObject([{ id: 41 }, { state: 'failed', file }, { id: 43, file: picture }])
+    chat.retry(9, file.id)
+    expect(socket.last()).toEqual(second)
+    const reply = { ...ack(second, 42), chat_datas: [{ ...entry, message_id: 42 }] }
+    socket.reply(1018, reply)
+    socket.reply(1018, reply)
+    await vi.advanceTimersByTimeAsync(15001)
+    expect(await messages()).toMatchObject([{ id: 41 }, { id: 42, file }, { id: 43, file: picture }])
+    session.close()
+  })
+
+  it('文件单独发送，超时后按原编号重试，错误编号的应答不能确认', async () => {
+    const { session, chat, messages } = await ready()
+    expect(chat.send(9, '', [file])).toBe(true)
+    const request = socket.last()
+    socket.reply(1018, ack(request))
+    await vi.advanceTimersByTimeAsync(15001)
+    expect(await messages()).toMatchObject([{ state: 'timeout', file }])
+    chat.retry(9, file.id)
+    expect(socket.last()).toEqual(request)
+    socket.reply(1018, { ...ack(request), chat_datas: [entry] })
+    expect(await messages()).toMatchObject([{ id: 41, file }])
+    session.close()
+  })
+
+  it('重复推送与历史都只识别有文件标记的消息，普通 JSON 保留原文', async () => {
+    const { session, messages } = await ready()
+    socket.reply(1019, { ...push, chat_datas: [entry, entry, { ...row, content, message_id: 42 }] })
+    const live = await messages()
+    expect(live).toHaveLength(2)
+    expect(live[0].file).toEqual(file)
+    expect(live[1].file).toBeUndefined()
+    expect(live[1].text).toBe(content)
+    const page = historyPage({ ...history([41, 42]), chat_datas: [
+      { ...historyRow(41), file_id: file.id, msg_content: content }, { ...historyRow(42), msg_content: content },
+    ] }, (await session.conversations())[0], 7, 0)
+    expect(page.entries.map(item => item.message)).toEqual(live)
+    session.close()
+  })
+})
 
 describe('实时私聊', () => {
   it('先缓存分页中的推送，核实会话和收发双方后才展示，批内和跨批按消息 ID 去重', async () => {
@@ -1216,6 +1288,101 @@ describe('联系人资料', () => {
       expect(session.contacts[0]).toMatchObject({ name: '甲', publicName: '八号', sex: 2 })
       session.close()
     })
+})
+
+describe('分块上传', () => {
+  const id = '11111111-2222-4333-8444-555555555555'
+  const size = 16387
+  const meta = { unique_id: id, file_id: id, file_name: '记录.bin', file_size: size }
+  const fields = { uid: 7, token: ticket.token, ...meta }
+  const answer = (offset: number, changes = {}) => response({
+    ...meta, error: 0, offset, complete: offset === size, ...changes,
+  })
+  function sample() {
+    const bytes = Uint8Array.from({ length: size }, (_, i) => i % 256)
+    bytes.set([0, 255, 65], 16384)
+    const file = new File([bytes], meta.file_name)
+    const slice = vi.fn((start, end) => ({ arrayBuffer: async () => bytes.slice(start, end).buffer }))
+    Object.defineProperty(file, 'slice', { value: slice })
+    return { file, slice }
+  }
+
+  it('按应答顺序读 16 KiB 和三个尾字节，每次请求都带身份，进度只取确认值', async () => {
+    const session = await connect()
+    const { file, slice } = sample()
+    const progress = vi.fn()
+    http.mockResolvedValueOnce(answer(0)).mockResolvedValueOnce(answer(16384)).mockResolvedValueOnce(answer(size))
+    await session.uploadFile!(id, file, new AbortController().signal, progress)
+    expect(slice.mock.calls).toEqual([[0, 16384], [16384, size]])
+    expect(progress.mock.calls).toEqual([[0], [16384], [size]])
+    const requests = http.mock.calls.slice(1).map(([path, options]) => [path, JSON.parse(options.body)])
+    expect(requests).toEqual([
+      ['/file/upload/init', fields],
+      ['/file/upload/chunk', { ...fields, offset: 0, category: 'file', data: expect.any(String) }],
+      ['/file/upload/chunk', { ...fields, offset: 16384, category: 'file', data: 'AP9B' }],
+    ])
+    expect(Array.from(atob(requests[1][1].data), c => c.charCodeAt(0)))
+      .toEqual(Array.from({ length: 16384 }, (_, i) => i % 256))
+    session.close()
+  })
+
+  it('首块响应丢失后重新初始化，只读剩余字节，已完成时不发空块', async () => {
+    const session = await connect()
+    const { file, slice } = sample()
+    const progress = vi.fn()
+    const run = () => session.uploadFile!(id, file, new AbortController().signal, progress)
+    http.mockResolvedValueOnce(answer(0)).mockRejectedValueOnce(new Error())
+    await expect(run()).rejects.toThrow()
+    http.mockResolvedValueOnce(answer(16384)).mockResolvedValueOnce(answer(size)).mockResolvedValueOnce(answer(size))
+    await run()
+    await run()
+    expect(slice.mock.calls).toEqual([[0, 16384], [16384, size]])
+    expect(progress.mock.calls).toEqual([[0], [16384], [size], [size]])
+    session.close()
+  })
+
+  it('拒绝错误任务或文件信息、负数、无进展、越界和提前完成的偏移', async () => {
+    const session = await connect()
+    const { file, slice } = sample()
+    const progress = vi.fn()
+    const run = () => session.uploadFile!(id, file, new AbortController().signal, progress)
+    for (const invalid of [
+      answer(0, { file_id: 'other' }), answer(0, { unique_id: 'other' }), answer(0, { file_name: 'y' }),
+      answer(0, { file_size: 1 }), answer(-1), answer(0.1), answer(size + 1), answer(size, { complete: false }),
+      answer(0, { error: 6 }), { ok: false },
+    ]) {
+      http.mockResolvedValueOnce(invalid)
+      await expect(run()).rejects.toThrow()
+    }
+    expect(progress).not.toHaveBeenCalled()
+    expect(slice).not.toHaveBeenCalled()
+    for (const invalid of [answer(0), answer(1), answer(16384, { complete: true }), answer(size)]) {
+      http.mockResolvedValueOnce(answer(0)).mockResolvedValueOnce(invalid)
+      await expect(run()).rejects.toThrow()
+    }
+    expect(progress.mock.calls).toEqual([[0], [0], [0], [0]])
+    session.close()
+  })
+
+  it('读到短块时停止，移除、断线或超时取消在途请求', async () => {
+    const session = await connect()
+    const { file, slice } = sample()
+    slice.mockReturnValueOnce({ arrayBuffer: async () => new ArrayBuffer(1) })
+    http.mockResolvedValueOnce(answer(0))
+    await expect(session.uploadFile!(id, file, new AbortController().signal, vi.fn())).rejects.toThrow()
+    expect(http).toHaveBeenCalledTimes(2)
+    for (const stop of ['移除', '超时', '断线']) {
+      const request = new AbortController()
+      http.mockImplementationOnce((_, init) => new Promise((_, reject) =>
+        init.signal.addEventListener('abort', () => reject(new Error()))))
+      const failure = expect(session.uploadFile!(id, file, request.signal, vi.fn())).rejects.toThrow()
+      if (stop === '移除') request.abort()
+      else if (stop === '超时') await vi.advanceTimersByTimeAsync(15000)
+      else session.close()
+      await failure
+      expect(http.mock.calls.at(-1)![1].signal.aborted).toBe(true)
+    }
+  })
 })
 
 describe('更换头像', () => {
