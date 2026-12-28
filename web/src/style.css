@@ -308,7 +308,7 @@ time { flex: none; color: #888; font-size: 12px; }
 .group-label:hover { background: #ececed; }
 .group-hint { padding: 10px 16px 14px 30px; color: #777; font-size: 13px; }
 .group-hint button { margin-left: 8px; color: #157451; }
-.apply-count {
+.chat-count, .apply-count {
   display: inline-block;
   min-width: 18px;
   line-height: 18px;
@@ -320,8 +320,15 @@ time { flex: none; color: #888; font-size: 12px; }
   font-size: 11px;
 }
 .group-label .apply-count { margin-left: auto; }
-.sidebar .people { position: relative; }
-.people .apply-count { position: absolute; top: -6px; right: -6px; }
+.sidebar nav button { position: relative; }
+.chat-count { padding: 0; }
+/* 窄屏只放大按钮热区，两个角标仍对齐 30px 图标的右上角。 */
+.chat-count, .people .apply-count {
+  position: absolute;
+  top: calc(50% - 22px);
+  left: calc(50% + 12px);
+  transform: translateX(-50%);
+}
 .application { height: 60px; padding: 0 12px 0 14px; gap: 9px; }
 .application .avatar { width: 38px; height: 38px; }
 .application .summary { line-height: 22px; }

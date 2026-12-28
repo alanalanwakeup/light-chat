@@ -136,6 +136,7 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
   const items = list.status === 'ready' ? list.items : []
   const matches = (peer: Account) => peer.name.toLowerCase().includes(query.trim().toLowerCase())
   const people = contacts.filter(matches)
+  const totalUnread = items.reduce((sum, item) => sum + (item.unread ?? 0), 0)
   const filtered = items.filter(item => matches(item.peer))
   const active = filtered.find(item => item.id === selected) ?? filtered[0]
   const showPeople = expanded || !!query.trim()
@@ -197,7 +198,8 @@ function InboxView({ session, onLogout }: { session: Session, onLogout: () => vo
 
   return (
     <main className={selection === undefined ? 'inbox' : 'inbox opened'}>
-      <Sidebar session={session} pending={applications.pending} online={online} directory={directory}
+      <Sidebar session={session} unread={totalUnread} pending={applications.pending}
+        online={online} directory={directory}
         profile={profile} openProfile={() => { setQuery(''); setSelected('profile') }}
         switchList={switchList} onLogout={onLogout} />
       <aside aria-label={label + '列表'}>

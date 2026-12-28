@@ -44,6 +44,7 @@ export function ApplicationBadge({ count }: { count: number }) {
 }
 
 interface SidebarProps {
+  unread: number
   pending: number
   session: Session
   online: boolean
@@ -54,7 +55,9 @@ interface SidebarProps {
   onLogout: () => void
 }
 
-export function Sidebar({ session, online, directory, pending, profile, openProfile, switchList, onLogout }: SidebarProps) {
+export function Sidebar({
+  session, online, directory, unread, pending, profile, openProfile, switchList, onLogout,
+}: SidebarProps) {
   const { account, demo } = session
   const status = demo ? '离线演示' : online ? '已连接' : '正在重连…'
   return (
@@ -66,7 +69,13 @@ export function Sidebar({ session, online, directory, pending, profile, openProf
       </footer>
       <nav aria-label="切换列表">
         <button className="chats" aria-pressed={!profile && !directory} title="会话" aria-label="会话"
-          onClick={() => switchList(false)} />
+          aria-description={unread ? '共 ' + unread + ' 条未读消息' : undefined} onClick={() => switchList(false)}>
+          {unread > 0 && (
+            <span className="chat-count" aria-hidden="true" style={{ width: unread < 10 ? 18 : unread < 100 ? 24 : 30 }}>
+              {unread > 99 ? '99+' : unread}
+            </span>
+          )}
+        </button>
         <button className="people" aria-pressed={!profile && directory} title="联系人" aria-label="联系人"
           onClick={() => switchList(true)}>
           <ApplicationBadge count={pending} />
