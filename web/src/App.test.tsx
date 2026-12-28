@@ -59,6 +59,17 @@ const email = () => screen.getByLabelText('邮箱')
 const password = () => screen.getByLabelText('密码')
 const draft = () => screen.getByLabelText('消息草稿')
 
+function expectTotal(count: number) {
+  const chats = button('会话')
+  if (count) {
+    expect(chats.textContent).toBe(count > 99 ? '99+' : String(count))
+    expect(chats).toHaveAttribute('aria-description', '共 ' + count + ' 条未读消息')
+  } else {
+    expect(chats).toBeEmptyDOMElement()
+    expect(chats).not.toHaveAttribute('aria-description')
+  }
+}
+
 describe('登录', () => {
   it.each([
     ['', '', '请输入邮箱地址'],
@@ -542,6 +553,7 @@ describe('分批显示聊天记录', () => {
     expect(button(/朋友甲/)).toHaveTextContent('刚收到')
     expect(query).toHaveBeenCalledTimes(5)
     expect(screen.getByLabelText('1 条未读')).toBeInTheDocument()
+    expectTotal(1)
     scroll(log, log.scrollHeight - log.clientHeight)
     await waitFor(() => expect(query).toHaveBeenCalledTimes(7))
     expect(query.mock.calls.slice(5)).toEqual([
@@ -549,7 +561,94 @@ describe('分批显示聊天记录', () => {
       [1039, { uid: 7, thread_id: 30, last_read_message_id: 91 }],
     ])
     expect(within(log).getAllByText('刚收到')).toHaveLength(1)
+    expectTotal(0)
     expect(screen.queryByLabelText('1 条未读')).not.toBeInTheDocument()
+  })
+})
+
+describe('会话未读总数', () => {
+  it('汇总全部会话，筛选、切换列表和重复推送不改变计数，申请单独显示', async () => {
+    const { enter, user, client, session } = setup()
+    const active = session()
+    const chat = new TextChat(account.id, vi.fn(), active.closed)
+    chat.initialize([{ ...threads[0], unread: 2, latestId: 90 }, { ...threads[1], unread: 3 }])
+    const applications: ApplicationList = { state: 'ready', entries: [
+      { sender: { id: 11, name: '十一号' }, message: '你好', added: false },
+    ] }
+    active.applications = { current: () => applications, subscribe: () => () => {}, retry: vi.fn() }
+    client.login.mockResolvedValueOnce({ ...active, messaging: chat })
+    await enter()
+    await screen.findByRole('log')
+    expectTotal(5)
+    await user.type(screen.getByLabelText('搜索会话'), 'Lin')
+    expect(screen.queryByRole('button', { name: /朋友甲/ })).not.toBeInTheDocument()
+    expectTotal(5)
+    await user.click(button('联系人'))
+    expectTotal(5)
+    const push = (message_id: number) => chat.receive(1019, { error: 0, thread_id: 30, fromuid: 1, touid: 7,
+      chat_datas: [{ message_id, content: '新消息', status: 2, chat_time: '2000-01-01 09:40:00' }] })
+    act(() => { push(90); push(91); push(91) })
+    expectTotal(6)
+    expect(within(button('联系人')).getByLabelText('1 条待处理好友申请')).toBeVisible()
+    await user.click(button('会话'))
+    expect(screen.getAllByLabelText('3 条未读')).toHaveLength(2)
+    expectTotal(6)
+  })
+
+  it('超过 99 只缩写显示值，删除后扣除该会话的实际未读数', async () => {
+    const { enter, enableChat } = setup()
+    const { chat } = enableChat()
+    await enter()
+    await screen.findByRole('log')
+    expectTotal(0)
+    for (const [first, second] of [[9, 0], [9, 1], [98, 1], [98, 2], [105, 2]]) {
+      act(() => { chat.initialize([{ ...threads[0], unread: first }, { ...threads[1], unread: second }]) })
+      expectTotal(first + second)
+    }
+    act(() => chat.removePeer(1))
+    expectTotal(2)
+    act(() => chat.removePeer(3))
+    expectTotal(0)
+  })
+
+  it('重连前保留原数，按新快照校准，退出后不会带到下次登录', async () => {
+    const { enter, enableChat, user } = setup()
+    const { chat } = enableChat()
+    chat.initialize([{ ...threads[0], unread: 4 }, { ...threads[1], unread: 2 }])
+    await enter()
+    await screen.findByRole('log')
+    act(() => chat.suspend())
+    expectTotal(6)
+    act(() => { chat.initialize([{ ...threads[1], unread: 1 }]) })
+    expectTotal(1)
+    await user.click(button('账号设置'))
+    await user.click(button('退出登录'))
+    expect(screen.queryByRole('button', { name: '会话' })).not.toBeInTheDocument()
+    await enter()
+    await screen.findByRole('log')
+    expectTotal(0)
+  })
+
+  it('已读确认期间收到新消息，只扣除确认范围内的未读', async () => {
+    const { enter, enableChat, user } = setup()
+    const mark = deferred<Record<string, unknown>>()
+    const query = vi.fn().mockResolvedValueOnce({
+      error: 0, thread_id: 30, last_message_id: 91, load_more: false,
+      chat_datas: [{ thread_id: 30, msg_id: 91, sender: 1, msg_content: '先到', chat_time: '2000-01-01 09:40:00' }],
+    }).mockReturnValueOnce(mark.promise)
+    const { chat } = enableChat(query)
+    chat.initialize([{ ...threads[0], unread: 1, latestId: 91 }, { ...threads[1], unread: 3 }])
+    await enter()
+    const read = { uid: 7, thread_id: 30, last_read_message_id: 91 }
+    await waitFor(() => expect(query).toHaveBeenCalledWith(1039, read))
+    expectTotal(4)
+    await user.click(button('联系人'))
+    act(() => chat.receive(1019, { error: 0, thread_id: 30, fromuid: 1, touid: 7,
+      chat_datas: [{ message_id: 92, content: '后到', status: 2, chat_time: '2000-01-01 09:41:00' }] }))
+    expectTotal(5)
+    await act(async () => mark.resolve({ error: 0, ...read }))
+    expectTotal(4)
+    expect(query).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -717,6 +816,7 @@ describe('发送与接收', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('历史消息加载失败')
     await user.click(button('重新同步'))
     expect(await screen.findByRole('alert')).toHaveTextContent('已读状态更新失败')
+    expectTotal(1)
     expect(screen.getByRole('log')).toHaveTextContent('历史文本')
     expect(screen.getByLabelText('1 条未读')).toBeVisible()
     await user.click(button('重新同步'))
@@ -725,6 +825,7 @@ describe('发送与接收', () => {
     expect(query.mock.calls[3]).toEqual([1029, { thread_id: 30, message_id: 41 }])
     expect(screen.getByLabelText('1 条未读')).toBeVisible()
     await act(async () => confirmation.resolve({ error: 0, ...mark }))
+    expectTotal(0)
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.queryByLabelText('1 条未读')).not.toBeInTheDocument()
   })

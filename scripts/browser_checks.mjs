@@ -36,6 +36,24 @@ const click = (page, name) => button(page, name).click()
 const step = n => console.log('STEP ' + n)
 const shot = (page, name) => page.screenshot({ path: input.screens + '/' + name + '.png' })
 
+async function verifyTotal(page, count) {
+  // 窄屏进入详情时整个侧栏隐藏，仍应跟随会话行更新。
+  const chats = page.locator('.sidebar .chats')
+  assert.equal(await chats.getAttribute('aria-description'), count ? '共 ' + count + ' 条未读消息' : null)
+  const badge = chats.locator('.chat-count')
+  if (!count) return assert.equal(await badge.count(), 0)
+  assert.equal(await badge.textContent(), count > 99 ? '99+' : String(count))
+  if (await chats.isVisible()) {
+    await visible(badge)
+    const box = await badge.boundingBox()
+    const bar = await page.locator('.sidebar').boundingBox()
+    assert.equal(box.height, 18)
+    assert.equal(box.width, count < 10 ? 18 : count < 100 ? 24 : 30)
+    assert(box.x >= bar.x && box.x + box.width <= bar.x + bar.width)
+    assert(await badge.evaluate(el => el.scrollWidth <= el.clientWidth))
+  }
+}
+
 async function login(page, name, password) {
   await page.getByLabel('邮箱', { exact: true }).fill(name + '@example.invalid')
   await page.getByLabel('密码', { exact: true }).fill(password)
@@ -152,11 +170,13 @@ async function verifyHistory(left, right) {
   for (const text of beforeDisconnect.slice(3)) await send(left, text)
   await visible(left.getByRole('log').getByText('已发送', { exact: true }).nth(beforeDisconnect.length - 2))
   await visible(right.getByLabel('10 条未读'))
+  await verifyTotal(right, 10)
   step(19)
 
   await right.reload()
   await login(right, 'eight', input.eight)
   await visible(right.getByLabel('10 条未读'))
+  await verifyTotal(right, 10)
   await click(right, /乙/)
   const log = right.getByRole('log')
   await visible(log.getByText(beforeDisconnect.at(-1), { exact: true }))
@@ -167,6 +187,7 @@ async function verifyHistory(left, right) {
   await click(right, '返回会话列表')
   await visible(button(right, /乙/))
   assert.equal(await right.locator('.unread').count(), 0)
+  await verifyTotal(right, 0)
 }
 
 async function verifyHeartbeat() {
@@ -455,6 +476,14 @@ async function verifyApproval(left, right, approvals, applicationPages, historie
   await visible(button(left, /球友/).getByText(initial[1], { exact: true }))
   assert.equal(await left.locator('.thread').count(), 2)
   assert.deepEqual(histories.get(thread_id), chat_datas.map(row => ({ ...row, unique_id: 0 })))
+  await verifyTotal(left, 1)
+  await visible(left.getByLabel('9 条待处理好友申请'))
+  const centers = await left.locator('.sidebar nav button').evaluateAll(buttons => buttons.map(button => {
+    const icon = button.getBoundingClientRect()
+    const badge = button.querySelector('span').getBoundingClientRect()
+    return [badge.x + badge.width / 2 - icon.x, badge.y + badge.height / 2 - icon.y]
+  }))
+  assert.deepEqual(centers[0], centers[1])
   await shot(left, 'mobile-accepted')
   step(44)
 
@@ -465,6 +494,7 @@ async function verifyApproval(left, right, approvals, applicationPages, historie
     error: 0, fromuid: 10, touid: 8, name: 'Ten', sex: 0, lightchat_id: 'demoten',
     icon: '', remark: '私人备注', thread_id, chat_datas,
   }])
+  await verifyTotal(right, 1)
   await click(right, '清空搜索')
   await visible(unread(right, /私人备注/))
   await visible(button(right, /私人备注/).getByText(initial[1], { exact: true }))
@@ -493,6 +523,7 @@ async function verifyApproval(left, right, approvals, applicationPages, historie
   await verifyProfile(left, '球友', '八号', 'demoeight', '女')
   assert.equal(await left.getByLabel('9 条待处理好友申请').count(), 2)
   assert.equal(await left.getByText('私人备注').count(), 0)
+  await verifyTotal(left, 1)
   assert.deepEqual(applicationPages.at(-1), [1, '第二次申请'])
   step(47)
 
@@ -544,6 +575,7 @@ async function verifyDelete(left, right, deletions) {
   await visible(button(left, /旧备注/).getByText('旧消息乙', { exact: true }))
   assert.match(await button(left, /旧备注/).locator('time').innerText(), /^\d\d:\d\d$/)
   assert.deepEqual(leftReads, [[1029, 9]])
+  await verifyTotal(left, 1)
   await shot(left, 'preview')
   step(104)
   verifyRoutes()
@@ -575,6 +607,7 @@ async function verifyDelete(left, right, deletions) {
   await visible(unread)
   await click(left, '联系人')
   await click(left, contact)
+  await verifyTotal(left, 1)
   const remark = await openRemark(left, '旧备注')
   await remark.fill('同事')
   await remark.press('Enter')
@@ -586,6 +619,7 @@ async function verifyDelete(left, right, deletions) {
   await shot(left, 'mobile-delete')
   await click(left, '确定')
   await visible(left.getByText('已删除联系人', { exact: true }))
+  await verifyTotal(left, 0)
   assert.equal(deletions.length, 2)
   assert.deepEqual(deletions[1], { error: 0, uid: 7, friend_id: 11 })
   assert.equal(await left.locator('.contact').count(), 2)
@@ -707,6 +741,7 @@ async function verifyReadd(left, right, requests, approvals, accepted) {
   for (const [page, name, count, unread] of [[left, /同事/, 3, 2], [right, /搭档/, 1, 1]]) {
     await click(page, '会话')
     await visible(button(page, name).getByLabel(unread + ' 条未读', { exact: true }))
+    await verifyTotal(page, unread)
     assert.equal(await page.locator('.thread').count(), count)
     await click(page, name)
     await visible(log(page).getByText(old[0], { exact: true }))
@@ -1411,6 +1446,7 @@ async function verifyListReconnect(left, right) {
   await visible(row.getByText(text, { exact: true }))
   await visible(row.getByLabel('1 条未读', { exact: true }))
   assert.equal(rightReads.length, reads)
+  await verifyTotal(right, 1)
   await shot(right, 'mobile-preview-reconnect')
   await row.click()
   await visible(right.getByRole('log').getByText(text, { exact: true }))
@@ -1571,9 +1607,11 @@ async function verifyHistoryWindow(left, right, pages) {
   assert.equal(await messages(right).count(), 46)
   assert(Math.abs(await position(original) - top) <= 1)
   assert.equal(await right.locator('.thread .unread').textContent(), '1')
+  await verifyTotal(right, 1)
   assert.equal(rightReads.length, before)
   await log(right).evaluate(el => { el.scrollTop = el.scrollHeight })
   await right.locator('.thread .unread').waitFor({ state: 'detached' })
+  await verifyTotal(right, 0)
   assert.deepEqual(rightReads.slice(before), [[1029, 12], [1039, 12]])
   await send(left, texts[36])
   await visible(log(right).getByText(texts[36], { exact: true }))
@@ -1897,6 +1935,43 @@ async function verifyAvatar(page, registered, profiles, logins) {
   assert.deepEqual(await page.locator('.info-row bdi').allTextContents(), ['新朋友', registered.lightchat_id, '未知'])
   await logout()
   step(84)
+}
+
+async function verifyUnreadTotals(page) {
+  const narrow = { width: 390, height: 844 }
+  await page.setViewportSize(narrow)
+  const start = leftReads.length
+  await login(page, 'sample20', input.twenty)
+  await visible(button(page, /小雨/).getByLabel('98 条未读'))
+  await visible(button(page, /小林/).getByLabel('2 条未读'))
+  await verifyTotal(page, 100)
+  await shot(page, 'mobile-unread')
+  await page.getByLabel('搜索会话').fill('小林')
+  await button(page, /小雨/).waitFor({ state: 'detached' })
+  await verifyTotal(page, 100)
+  await click(page, '联系人')
+  await click(page, '联系人分组')
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await visible(button(page, /小林/))
+  await verifyTotal(page, 100)
+  await shot(page, 'unread')
+  assert.equal(leftReads.length, start)
+  step(111)
+
+  await page.setViewportSize(narrow)
+  await click(page, '会话')
+  await click(page, /小林/)
+  await visible(page.getByRole('log').locator('p').nth(1))
+  await page.getByLabel('2 条未读', { exact: true }).waitFor({ state: 'detached' })
+  await click(page, '返回会话列表')
+  await visible(button(page, /小雨/).getByLabel('98 条未读'))
+  await verifyTotal(page, 98)
+  assert.deepEqual(leftReads.slice(start), [[1029, 14], [1039, 14]])
+  await click(page, '账号设置')
+  await click(page, '退出登录')
+  await visible(button(page, '登录'))
+  assert.equal(await page.locator('.chat-count').count(), 0)
+  step(112)
 }
 
 async function check(browser) {
@@ -2254,8 +2329,9 @@ async function check(browser) {
   const registered = await verifyRegistration(left, right)
   await verifyPasswordReset(left, registered)
   await verifyAvatar(left, registered, profiles, loginIcons)
+  await verifyUnreadTotals(left)
   assert.equal(errors, 0)
-  step(111)
+  step(113)
 }
 
 let browser

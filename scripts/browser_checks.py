@@ -48,7 +48,7 @@ BROWSER_STEPS = [
     "桌面验证窗口按公开名字预填，取消及 Esc 不改变待处理数",
     "窄屏验证失败保留输入和待处理数，重试后进入联系人资料",
     "通过后双处角标同步减少，已有联系人不重复，1014 只返回本方备注",
-    "通过后自动在列表显示确认消息和一条未读，后台历史与 1014 一致",
+    "通过后显示确认消息，两个导航角标对齐且分别为 1 和 9，后台历史与 1014 一致",
     "申请人在线收到 1015，搜索词不变，列表显示本方备注和一条未读",
     "反向申请同步为已添加，待处理角标消失，未收到对方备注",
     "通过人刷新后保留备注和一条未读，续页恢复已添加状态",
@@ -115,6 +115,8 @@ BROWSER_STEPS = [
     "上滚分两批补全长文字和文件，气泡保持原位，顶部重复滚动不请求历史",
     "阅读旧消息时收到推送不跳到底部，回到底部补齐已读，再次来信跟随",
     "桌面切换后重开首屏恢复二十条，前插后仍保留草稿和阅读位置",
+    "窄屏多会话合计一百条未读，筛选和切到桌面联系人仍显示 99+",
+    "读完两条的会话后总数回到 98，退出后清空",
     "浏览器无页面异常",
 ]
 
@@ -130,10 +132,11 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     env.pop("LD_LIBRARY_PATH", None)
     marker = secrets.token_hex(12)
     eleven = secrets.token_hex(24)
+    twenty = secrets.token_hex(24)
     signup = secrets.token_hex(7)
     reset = secrets.token_hex(6) + "!@"
     sensitive.extend([signup, reset])
-    sensitive.extend([marker, eleven, "再联系", "旧消息甲", "旧消息乙", "保留草稿", "收到回复", "明天再看"])
+    sensitive.extend([marker, eleven, twenty, "明天见", "到时联系", "再联系", "旧消息甲", "旧消息乙", "保留草稿", "收到回复", "明天再看"])
     messages = [marker + suffix for suffix in ("合成文本🌙", "回复\n第二行", "再次发送")]
     messages.extend(f"{marker}分页文本{index}" for index in range(10))
     # 两条回复会同时出现在窄屏列表里，短句和长句分别核对完整显示和省略。
@@ -157,6 +160,8 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     # 十号先有十位申请人，八号的申请落在第二页。七号的双向关系覆盖旧待处理状态。
     fixtures = ",".join(f"({uid},'样本{uid}','sample{uid}','sample{uid}@example.invalid','','','')"
                         for uid in range(20, 29))
+    # 二十号在窄屏登录时有 100 条未读，只读完第二个会话后剩 98 条。
+    unread = ",".join(["(13,21,20,'明天见',2)"] * 98 + ["(14,22,20,'到时联系',2)"] * 2)
     db.sql(f"""
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`)
         VALUES (11,'十一号','00000008','eleven@example.invalid','{eleven}','','');
@@ -169,6 +174,13 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
         VALUES (1,12,7,11,'旧消息甲',2),(2,12,11,7,'旧消息乙',2);
         INSERT INTO chat_thread_read_state (user_id,thread_id,last_read_message_id) VALUES (7,12,1),(11,12,2);
         INSERT INTO user (uid,name,lightchat_id,email,pwd,icon,`desc`) VALUES {fixtures};
+        UPDATE user SET pwd='{twenty}' WHERE uid=20;
+        INSERT INTO friend (self_id,friend_id,remark)
+        VALUES (20,21,'小雨'),(21,20,''),(20,22,'小林'),(22,20,'');
+        INSERT INTO chat_thread (thread_id) VALUES (13),(14);
+        INSERT INTO private_chat (thread_id,user1_id,user2_id) VALUES (13,20,21),(14,20,22);
+        INSERT INTO chat_message (thread_id,sender_id,recv_id,content,status) VALUES {unread};
+        INSERT INTO chat_thread_read_state (user_id,thread_id) VALUES (20,13),(20,14);
         INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark) VALUES (7,10,'你好','旧备注'),(10,8,'反向申请','反向备注');
         INSERT INTO friend_apply (from_uid,to_uid,descs,request_remark)
         SELECT uid,10,'请求添加你为好友','旧备注' FROM user WHERE uid BETWEEN 20 AND 28 ORDER BY uid;
@@ -205,7 +217,7 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     payload = {
         "origin": origin, "port": preview, "review": str(review), "screens": str(screenshots),
         "seven": db.keys["user7"], "eight": db.keys["user8"], "ten": db.keys["user10"],
-        "signup": signup, "reset": reset, "eleven": eleven, "firstMessages": first_messages,
+        "signup": signup, "reset": reset, "eleven": eleven, "twenty": twenty, "firstMessages": first_messages,
         "messages": messages, "history": history, "idle": check_idle, "twoNodes": two_nodes,
     }
     # 不把凭证放在命令行、测试报告或 Playwright 的错误详情里。
@@ -281,7 +293,12 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
     """, "lightchat", "lightchat_app") == ["8\t10\t私人备注\t1", "10\t8\t球友\t1"])
     check("首次发消息和通过申请各新增一条私聊", db.sql("""
         SELECT user1_id, user2_id FROM private_chat ORDER BY thread_id
-    """, "lightchat", "lightchat_app") == ["7\t8", "7\t11", "7\t10", "8\t10"])
+    """, "lightchat", "lightchat_app") == ["7\t8", "7\t11", "20\t21", "20\t22", "7\t10", "8\t10"])
+    check("二十号只确认打开的私聊，另一会话仍有 98 条未读", db.sql("""
+        SELECT rs.thread_id, COUNT(*), SUM(m.message_id > rs.last_read_message_id)
+        FROM chat_thread_read_state rs JOIN chat_message m ON m.thread_id=rs.thread_id AND m.recv_id=rs.user_id
+        WHERE rs.user_id=20 GROUP BY rs.thread_id ORDER BY rs.thread_id
+    """, "lightchat", "lightchat_app") == ["13\t98\t98", "14\t2\t0"])
     check("初始消息各入库一次，双方已读至确认消息", db.sql("""
         SELECT sender_id,recv_id,content,unique_id IS NULL FROM chat_message JOIN private_chat USING(thread_id)
         WHERE user1_id=8 AND user2_id=10 ORDER BY message_id;
@@ -339,11 +356,11 @@ def verify_browser(db, gate, file_port, origin, preview, work, check, sensitive,
               json.loads(bytes.fromhex(row[3])) == {"msg_type": "file", "file_name": name, "file_id": row[2],
                                                    "file_size": saved[name][1]}
               and re.fullmatch("[0-9a-f-]{36}", row[2]) and (uploads / (row[2] + ".bin")).read_bytes() == saved[name][2])
-    sensitive.extend(value for value in db.redis(f"GET utoken_{uid}\nGET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11") if value)
+    sensitive.extend(value for value in db.redis(f"GET utoken_{uid}\nGET utoken_7\nGET utoken_8\nGET utoken_10\nGET utoken_11\nGET utoken_20") if value)
     deadline = time.monotonic() + 8
-    while db.redis(f"EXISTS usession_{uid} uip_{uid} usession_7 usession_8 usession_10 usession_11 uip_7 uip_8 uip_10 uip_11") != ["0"]:
+    while db.redis(f"EXISTS usession_{uid} uip_{uid} usession_7 usession_8 usession_10 usession_11 usession_20 uip_7 uip_8 uip_10 uip_11 uip_20") != ["0"]:
         if time.monotonic() >= deadline:
             raise RuntimeError("浏览器结束后旧会话未清理")
         time.sleep(0.05)
-    check("浏览器退出后五个账号的会话已清理", True)
+    check("浏览器退出后六个账号的会话已清理", True)
     print(f"界面截图 {screenshots}", flush=True)
