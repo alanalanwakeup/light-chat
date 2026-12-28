@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import type { Session, ChatClient, Credentials } from './client'
+import { SessionReplaced, type Session, type ChatClient, type Credentials } from './client'
 import { EmailCode, type AccountAction } from './EmailCode'
 import { previewSession } from './preview'
 import picture from './qt/figure_mainwindow.jpg'
@@ -8,6 +8,10 @@ interface Props {
   client: ChatClient
   notice?: string
   onLogin: (session: Session) => void
+}
+
+export function loginNotice(reason: unknown, fallback: string) {
+  return reason instanceof SessionReplaced ? '账号已在别处登录，请重新登录。' : fallback
 }
 
 function validate({ email, password }: Credentials) {
@@ -39,11 +43,11 @@ export function Login({ client, notice, onLogin }: Props) {
       const session = await client.login(credentials, controller.signal)
       if (controller.signal.aborted) return session.close()
       onLogin(session)
-    } catch {
+    } catch (reason) {
       if (controller.signal.aborted) return
       setPassword('')
       setVisible(false)
-      setError('登录失败，请检查账号信息或稍后重试。')
+      setError(loginNotice(reason, '登录失败，请检查账号信息或稍后重试。'))
       setPending(false)
     } finally {
       request.current = null

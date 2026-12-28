@@ -105,6 +105,7 @@ export function normalizeHandle(value: string) {
   return /^[a-z0-9]{8,12}$/.test(id) ? id : ''
 }
 
+export class SessionReplaced extends Error {}
 export class HandleError extends Error {}
 export class AvatarAuthorizationError extends Error {}
 

@@ -1,5 +1,5 @@
 import {
-  friendTextProblem, HandleError, AvatarAuthorizationError, normalizeHandle, profileNameProblem, accountProblem, validCodeEmail,
+  SessionReplaced, friendTextProblem, HandleError, AvatarAuthorizationError, normalizeHandle, profileNameProblem, accountProblem, validCodeEmail,
   type ProfileEdit, type Account, type ChatClient, type Conversation, type FriendNotice, type SearchResult, type Session,
 } from './client'
 import { AvatarCache, downloadableAvatar, uploadedAvatar } from './avatars'
@@ -212,7 +212,7 @@ class OnlineSession implements Session {
       for (const listener of this.noticeListeners) listener()
     })
     channel.onText = (id, body) => this.messaging.receive(id, body)
-    channel.startHeartbeat(this.uid)
+    channel.startHeartbeat()
   }
 
   private schedule() {
@@ -225,7 +225,7 @@ class OnlineSession implements Session {
     if (this.closed.aborted) return
     let channel: Channel
     try {
-      channel = new Channel(new WebSocket(this.url))
+      channel = new Channel(new WebSocket(this.url), this.uid)
     } catch {
       return this.schedule()
     }
@@ -617,7 +617,7 @@ class OnlineSession implements Session {
     this.applications.close()
     this.noticeListeners.clear()
     this.notices = []
-    this.lifetime.abort()
+    this.lifetime.abort(this.channel.closed.reason)
     this.channel.close()
   }
 }
@@ -708,7 +708,7 @@ export const gateway: ChatClient = {
     const uid = positive(result.uid)
     const url = new URL(path, window.location.origin)
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const channel = new Channel(new WebSocket(url))
+    const channel = new Channel(new WebSocket(url), uid)
     const close = () => channel.close()
     signal.addEventListener('abort', close)
     try {
@@ -716,6 +716,8 @@ export const gateway: ChatClient = {
       return new OnlineSession(channel, url, uid, token, login)
     } catch (error) {
       channel.close()
+      // 节点已绑定账号时，1021 可能早于 1006 到达。
+      if (channel.closed.reason instanceof SessionReplaced) throw channel.closed.reason
       throw error
     } finally {
       signal.removeEventListener('abort', close)

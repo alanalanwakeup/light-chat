@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ArrowLeft, Inbox, MessageCircle, X } from 'lucide-react'
 import { Avatar, Avatars } from './Avatar'
-import { Login } from './Login'
+import { Login, loginNotice } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { canMessage } from './messages'
 import { useHistoryWindow } from './useHistoryWindow'
@@ -19,27 +19,35 @@ import { ContactMenu } from './ContactMenu'
 export function App({ client }: { client: ChatClient }) {
   const [session, setSession] = useState<Session>()
   const [notice, setNotice] = useState<string>()
+  const logout = useCallback(() => {
+    setNotice(undefined)
+    setSession(undefined)
+  }, [])
 
   useEffect(() => {
     if (!session) return
+    const { closed } = session
     function disconnected() {
-      setNotice('连接已断开，请重新登录。')
+      setNotice(loginNotice(closed.reason, '连接已断开，请重新登录。'))
       setSession(undefined)
     }
-    const close = () => session.close()
-    if (session.closed.aborted) disconnected()
-    else session.closed.addEventListener('abort', disconnected)
-    window.addEventListener('pagehide', close)
+    const close = () => {
+      closed.removeEventListener('abort', disconnected)
+      session.close()
+    }
+    const leave = () => { close(); logout() }
+    if (closed.aborted) disconnected()
+    else closed.addEventListener('abort', disconnected)
+    window.addEventListener('pagehide', leave)
     return () => {
-      session.closed.removeEventListener('abort', disconnected)
-      window.removeEventListener('pagehide', close)
+      window.removeEventListener('pagehide', leave)
       close()
     }
-  }, [session])
+  }, [session, logout])
 
   return session
     ? <Avatars.Provider value={session.avatars}>
-        <InboxView session={session} onLogout={() => { setNotice(undefined); setSession(undefined) }} />
+        <InboxView session={session} onLogout={logout} />
       </Avatars.Provider>
     : <Login client={client} notice={notice} onLogin={setSession} />
 }

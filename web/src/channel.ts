@@ -1,3 +1,5 @@
+import { SessionReplaced } from './client'
+
 export type Body = Record<string, unknown>
 
 export function object(value: unknown): Body {
@@ -28,7 +30,7 @@ export class Channel {
   private onFriendRequest = (body: Body) => { this.earlyRequests.push(body) }
   onText?: (id: 1018 | 1019, body: Body) => void
 
-  constructor(private socket: WebSocket) {
+  constructor(private socket: WebSocket, private uid: number) {
     socket.onclose = socket.onerror = () => this.close()
     socket.onmessage = event => {
       try {
@@ -43,10 +45,14 @@ export class Channel {
           this.deadline = undefined
           return
         }
-        if (id === 1021 || !this.pending || id !== this.pending.reply) return this.close(true)
+        if (id === 1021) {
+          const notice = object(body)
+          return this.close(notice.error === 0 && notice.uid === this.uid ? new SessionReplaced() : 'protocol')
+        }
+        if (!this.pending || id !== this.pending.reply) return this.close('protocol')
         this.pending.resolve(object(body))
       } catch {
-        this.close(true)
+        this.close('protocol')
       }
     }
   }
@@ -64,11 +70,11 @@ export class Channel {
   }
 
   // 1024 独立分发，等待历史或已读应答时也能检测连接。
-  startHeartbeat(uid: number) {
+  startHeartbeat() {
     this.heartbeat = window.setInterval(() => {
       if (this.deadline !== undefined) return this.close()
       try {
-        this.send(1023, { fromuid: uid })
+        this.send(1023, { fromuid: this.uid })
         this.deadline = window.setTimeout(() => this.close(), 10000)
       } catch {
         this.close()
@@ -76,12 +82,12 @@ export class Channel {
     }, 20000)
   }
 
-  close(permanent = false) {
+  close(reason?: SessionReplaced | 'protocol') {
     if (this.closed.aborted) return
-    this.permanent = permanent
+    this.permanent = reason !== undefined
     window.clearInterval(this.heartbeat)
     window.clearTimeout(this.deadline)
-    this.lifetime.abort()
+    this.lifetime.abort(reason)
     this.pending?.reject()
     this.onText = undefined
     this.onFriendRequest = () => {}
