@@ -45,6 +45,7 @@ def backend(bin_dir, db, name, config, ready, output, instance=None):
     cwd.mkdir(mode=0o700)
     if name == "FileServer":
         (cwd / "avatars").mkdir(mode=0o700)
+        (cwd / "uploads").mkdir(mode=0o700)
     (cwd / "config.ini").write_text(config)
     env = dict(db.env, LD_LIBRARY_PATH=os.environ["LD_LIBRARY_PATH"])
     proc = subprocess.Popen(["nice", "-n", "10", str(bin_dir / name)], cwd=cwd, env=env,
@@ -83,7 +84,7 @@ def gateway(port, body, path="/user_login", expected=200):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         client.request("POST", path, data, {"Content-Type": "application/json"})
         response = client.getresponse()
-        if response.status != expected:
+        if response.status not in (expected if isinstance(expected, tuple) else (expected,)):
             raise RuntimeError("HTTP 状态异常")
         return json.loads(response.read())
     finally:
@@ -498,7 +499,8 @@ def verify_auth(db, connect, ticket, check, gate, file_port, marker, sensitive):
     messages = request(client, 1029, history)["chat_datas"]
     check("成员能读取历史", len(messages) == 1 and messages[0]["msg_content"] == marker)
     outsider = connect()
-    check("第三个账号正常登录", request(outsider, 1005, ticket(10, "ten"))["error"] == 0)
+    ten = ticket(10, "ten")
+    check("第三个账号正常登录", request(outsider, 1005, ten)["error"] == 0)
     check("好友关系返回公开资料", request(client, 1045, {"uid": 7, "friend_id": 8}).get("lightchat_id")
           == "demoeight")
     check("非好友不返回资料", request(outsider, 1045, {"uid": 10, "friend_id": 8})
@@ -520,7 +522,9 @@ def verify_auth(db, connect, ticket, check, gate, file_port, marker, sensitive):
         SELECT user_id,last_read_message_id FROM chat_thread_read_state WHERE thread_id=9 ORDER BY user_id;
     """, "lightchat") == ["1", "7\t0", "8\t0"])
 
-    verify_avatar(db, client, outsider, seven, eight, file_port, connect, ticket, check, sensitive)
+    fresh, sender = verify_avatar(db, client, outsider, seven, eight, file_port, connect, ticket, check, sensitive)
+    verify_uploads(db, file_port, fresh, eight, seven, check, sensitive)
+    verify_file_messages(db, file_port, fresh, eight, ten, sender, connect(), check, sensitive)
 
 
 def verify_avatar(db, client, other, login, friend, port, connect, ticket, check, sensitive):
@@ -631,12 +635,224 @@ def verify_avatar(db, client, other, login, friend, port, connect, ticket, check
     old.unlink()
     db.sql(f"UPDATE user SET icon='{url}' WHERE uid=7", "lightchat")
     fresh = ticket(7, "seven")
-    check("重新登录保留头像地址，旧票据不能再上传", request(connect(), 1005, fresh).get("icon") == url
+    sender = connect()
+    check("重新登录保留头像地址，旧票据不能再上传", request(sender, 1005, fresh).get("icon") == url
           and upload(401) == {"error": 1010} and len(list(directory.iterdir())) == 1)
     check("重新登录后旧票据无法校验缓存，新票据可读",
           download(etag=tag)[0] == 401 and download(fresh)[:2] == (200, data))
     path.unlink()
     check("当前头像文件缺失时不复用旧缓存", download(fresh, etag=tag)[0] == 404)
+    return fresh, sender
+
+
+def verify_file_messages(db, port, owner, other, outsider, sender, receiver, check, sensitive):
+    key = "41111111-2222-4333-8444-555555555555"
+    first = bytes(range(256)) * 64
+    meta = {"file_id": key, "file_name": "湖面.png", "file_size": len(first) + 3}
+    fields = {**owner, **meta, "unique_id": key}
+    receipt = "file_complete:" + key
+    sensitive.extend([key, meta["file_name"]])
+
+    def content(**changes):
+        return json.dumps({**meta, "msg_type": "file", **changes}, ensure_ascii=False, separators=(",", ":"))
+
+    def post(client=sender, uid=7, peer=8, thread=9, token=key, text=None):
+        return request(client, 1017, {"fromuid": uid, "touid": peer, "thread_id": thread,
+                                    "text_array": [{"unique_id": token, "content": text or content()}]})
+
+    def write(offset, data, status=200):
+        return gateway(port, {**fields, "offset": offset, "category": "file", "data": data},
+                       "/file/upload/chunk", status)
+
+    def download(message, offset=0, viewer=other, target=key, status=200):
+        headers = {"X-LightChat-Uid": str(viewer["uid"]), "Authorization": "Bearer " + viewer["token"]} if viewer else {}
+        if message is not None:
+            headers["X-LightChat-Message"] = str(message)
+        client = http.client.HTTPConnection(HOST, port, timeout=12)
+        try:
+            client.request("GET", f"/file/download/chunk?file_id={target}&offset={offset}", headers=headers)
+            reply = client.getresponse()
+            body = json.loads(reply.read())
+            if reply.status != status or reply.headers.get("Cache-Control") != "no-store":
+                return None
+            if status != 200:
+                return body == {"error": {400: 1, 401: 1010, 404: 404, 500: 4}[status]}
+            return body
+        finally:
+            client.close()
+
+    check("文件接收方登录", request(receiver, 1005, other)["error"] == 0)
+    check("未上传或只写入一部分时禁止发文件",
+          post()["error"] == 1013 and gateway(port, fields, "/file/upload/init")["offset"] == 0
+          and write(0, base64.b64encode(first).decode())["offset"] == 16384 and post()["error"] == 1013)
+    db.redis("SET " + receipt + " busy")
+    check("完成登记冲突不覆盖原值，不确认完成", write(16384, "AP9B", 500) == {"error": 4}
+          and db.redis("GET " + receipt) == ["busy"] and post()["error"] == 1013)
+    db.redis("DEL " + receipt)
+    check("重新初始化已写满的文件补登记", gateway(port, fields, "/file/upload/init").get("complete") is True)
+    check("上传完成但没有文件消息不能下载", download(41, status=404))
+    check("禁止非上传者引用，核对私聊和接收方", post(receiver, 8, 7)["error"] == 1013
+          and post(peer=10)["error"] == 1017 and post(thread=9999)["error"] == 1017)
+    check("禁止伪造文件名、长度或编号", post(text=content(file_name="其他.png"))["error"] == 1013
+          and post(text=content(file_size=4))["error"] == 1013
+          and post(text=content(file_id="5" + key[1:]))["error"] == 1001)
+    db.sql("UPDATE friend SET status=0 WHERE self_id=8 AND friend_id=7", "lightchat")
+    check("关系失效时不能发文件", post()["error"] == 1017)
+    db.sql("UPDATE friend SET status=1 WHERE self_id=8 AND friend_id=7", "lightchat")
+    check("拒绝的文件消息未推送且未写库", request(receiver, 1023, {"fromuid": 8}) == {"error": 0}
+          and db.sql("SELECT COUNT(*) FROM chat_message WHERE thread_id=9", "lightchat") == ["1"])
+    db.sql("""CREATE TRIGGER reject_file BEFORE INSERT ON chat_message FOR EACH ROW
+              SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test';""", "lightchat")
+    check("写入失败返回任务号便于重试", post() == {"error": 1013, "fromuid": 7, "touid": 8,
+          "thread_id": 9, "unique_id": key})
+    db.sql("DROP TRIGGER reject_file", "lightchat")
+    ack = post()
+    row = ack["chat_datas"][0]
+    check("文件消息确认和推送一致", ack["error"] == 0 and row["file_id"] == row["unique_id"] == key
+          and row["content"] == content() and response(receiver, 1019) == ack)
+    check("重复发送同一文件复用原消息编号和时间", post() == ack and response(receiver, 1019) == ack)
+    check("复用文件消息号不能换成不同正文", post(text="替换")["error"] == 1013
+          and request(receiver, 1023, {"fromuid": 8}) == {"error": 0})
+    text = post(token="a" * 32)
+    check("手动粘贴相同 JSON 仍按文字收发", "file_id" not in text["chat_datas"][0]
+          and response(receiver, 1019) == text)
+    for client, mine in ((sender, True), (receiver, False)):
+        rows = request(client, 1029, {"thread_id": 9, "message_id": 41})["chat_datas"]
+        check("两端历史保留文件和普通文字，重试只落一条 " + ("本人" if mine else "对方"),
+              len(rows) == 2 and rows[0]["msg_id"] == row["message_id"] and rows[0]["file_id"] == key
+              and rows[0].get("client_id") == (key if mine else None)
+              and rows[0]["msg_content"] == rows[1]["msg_content"] == content() and "file_id" not in rows[1])
+
+    mid = row["message_id"]
+    check("每次取块都要求当前票据和合法消息号",
+          download(mid, viewer=None, status=401) and download(mid, viewer={**owner, "uid": 8}, status=401)
+          and all(download(value, status=400) for value in (None, 0, -1, "1.5")))
+    check("仅接收方能读取对应消息，非成员、本人发送和相同文字均不可用",
+          download(mid, viewer=owner, status=404) and download(mid, viewer=outsider, status=404)
+          and download(text["chat_datas"][0]["message_id"], status=404)
+          and download(mid, target="5" + key[1:], status=404))
+    check("拒绝无效文件编号、负偏移与额外字段", download(mid, target="bad", status=400)
+          and download(mid, -1, status=400) and download(mid, "0&offset=1", status=400))
+
+    def expected(offset):
+        data = (first + b"\0\xffA")[offset:offset + 16384]
+        return {"error": 0, "file_id": key, "file_size": 16387, "offset": offset,
+                "complete": offset + len(data) >= 16387, "data": base64.b64encode(data).decode()}
+
+    # 临时把文件消息关联到八号和十号的私聊，收件人和文件本身都没变。
+    db.sql(f"UPDATE chat_message SET thread_id=71 WHERE message_id={mid}", "lightchat")
+    check("私聊成员与实际收发双方不一致时拒绝取块", download(mid, status=404))
+    db.sql(f"UPDATE chat_message SET thread_id=9 WHERE message_id={mid}", "lightchat")
+    check("首块为 16 KiB，重复和非对齐请求逐字节一致",
+          all(download(mid, offset) == expected(offset) for offset in (0, 0, 1, 3)))
+    db.sql("UPDATE friend SET status=0 WHERE self_id=8 AND friend_id=7", "lightchat")
+    check("接收方删除好友后不能继续取块", download(mid, 16384, status=404))
+    db.sql("UPDATE friend SET status=1 WHERE self_id=8 AND friend_id=7; "
+           "UPDATE friend SET status=0 WHERE self_id=7 AND friend_id=8", "lightchat")
+    db.redis("DEL " + receipt)
+    check("发送方单删不影响可见历史，完成登记过期仍可取末块和空结束块",
+          all(download(mid, offset) == expected(offset) for offset in (16384, 16386, 16387, 16388)))
+    db.sql("UPDATE friend SET status=1 WHERE self_id=7 AND friend_id=8", "lightchat")
+    directory = db.state / "FileServer" / "uploads"
+    meta_path = directory / (key + ".meta.json")
+    saved = json.loads(meta_path.read_text())
+    for attr, value in (("uid", 10), ("file_name", "其他.png"), ("file_size", 16388)):
+        meta_path.write_text(json.dumps({**saved, attr: value}))
+        check("拒绝读取与上传记录不符的消息 " + attr, download(mid, status=404))
+    meta_path.write_text(json.dumps(saved))
+    path = directory / (key + ".bin")
+    path.write_bytes(first)
+    check("文件截短时不返回片段", download(mid, status=500))
+    path.unlink()
+    check("历史记录对应文件已丢失时返回未找到", download(mid, status=404))
+
+
+def verify_uploads(db, port, owner, other, expired, check, sensitive):
+    from concurrent.futures import ThreadPoolExecutor
+
+    base = "11111111-2222-4333-8444-555555555555"
+    directory = db.state / "FileServer" / "uploads"
+    name = "记录.bin"
+    block = bytes(range(256)) * 64
+    tail = b"\0\xffA"
+    total = len(block) + len(tail)
+    sensitive.extend([name, base64.b64encode(block).decode()])
+
+    def send(offset=None, data=block, *, actor=owner, status=200, key=base, size=total, **changes):
+        fields = {**actor, "unique_id": key, "file_id": key, "file_size": size, "file_name": name}
+        if offset is not None:
+            fields.update(offset=offset, category="file", data=base64.b64encode(data).decode())
+        route = "/file/upload/init" if offset is None else "/file/upload/chunk"
+        return gateway(port, {**fields, **changes}, route, status)
+
+    def confirmed(offset, key=base, size=total):
+        return {"error": 0, "unique_id": key, "file_id": key, "file_size": size, "file_name": name,
+                "offset": offset, "complete": offset == size}
+
+    part = directory / (base + ".part")
+    final = directory / (base + ".bin")
+    check("文件初始化拒绝失效票据、身份不符和越界大小",
+          send(actor=expired, status=401) == {"error": 1010}
+          and send(uid=other["uid"], status=401) == {"error": 1010}
+          and send(size=0, status=400) == {"error": 1}
+          and send(size=104857601, status=413) == {"error": 5})
+    check("文件块必须先初始化，拒绝路径和非文件编号",
+          send(0, status=404) == {"error": 404}
+          and send(key="../a", status=400) == {"error": 1}
+          and send(file_name="../a", status=400) == {"error": 1} and not list(directory.iterdir()))
+    check("首次初始化只保存归属与元数据，不存票据或返回路径",
+          send() == confirmed(0) and json.loads((directory / (base + ".meta.json")).read_text()) ==
+          {"uid": owner["uid"], "file_name": name, "file_size": total})
+    check("其他账号不能初始化或续写，分块也核对票据", send(actor=other, status=404) == {"error": 404}
+          and send(0, actor=other, status=404) == {"error": 404}
+          and send(0, actor=expired, status=401) == {"error": 1010})
+    check("不可替换同一上传的名字、大小和任务编号",
+          send(file_name="替换.bin", status=400) == {"error": 1}
+          and send(0, size=total + 1, status=400) == {"error": 1}
+          and send(0, unique_id="other", status=400) == {"error": 1})
+    check("拒绝空块和超过 16 KiB 的块，未产生临时数据", send(0, b"", status=400) == {"error": 1}
+          and send(0, block + b"x", status=413) == {"error": 5} and not part.exists())
+    part.mkdir()
+    check("存储错误不确认偏移", send(0, status=500) == {"error": 4})
+    part.rmdir()
+    check("首块写入 16 KiB，再次初始化从已写位置继续",
+          send(0) == confirmed(16384) and send() == confirmed(16384)
+          and part.read_bytes() == block and not final.exists())
+    conflict = {"error": 6, "offset": 16384}
+    check("重复、跳块和超长末块不改变数据", send(0, status=409) == conflict
+          and send(16385, b"x", status=409) == conflict and send(16384, tail + b"x", status=413) == {"error": 5}
+          and part.read_bytes() == block)
+    check("末块完成后只保留完整文件，重试不重写",
+          send(16384, tail) == confirmed(total) and send() == confirmed(total)
+          and send(16384, tail, status=409) == {"error": 6, "offset": total}
+          and send(actor=other, status=404) == {"error": 404}
+          and not part.exists() and final.read_bytes() == block + tail)
+    final.rename(part)
+    check("末块已写但未改名时，重新初始化完成改名", send() == confirmed(total)
+          and not part.exists() and final.read_bytes() == block + tail)
+
+    key = "2" + base[1:]
+    check("一字节文件初始化", send(key=key, size=1) == confirmed(0, key, 1))
+
+    def last(_):
+        return send(0, b"x", key=key, size=1, status=(200, 409))
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        replies = list(workers.map(last, range(2)))
+    check("同一字节并发写入只成功一次，另一次收到偏移冲突", confirmed(1, key, 1) in replies
+          and {"error": 6, "offset": 1} in replies and (directory / (key + ".bin")).read_bytes() == b"x")
+
+    key = "3" + base[1:]
+    maximum = 100 * 1024 * 1024
+    check("100 MiB 文件初始化", send(key=key, size=maximum) == confirmed(0, key, maximum))
+    for offset in range(0, maximum, len(block)):
+        content = struct.pack(">I", offset) + block[4:]
+        if send(offset, content, key=key, size=maximum) != confirmed(offset + len(block), key, maximum):
+            raise RuntimeError(f"文件偏移应答异常 {offset}")
+    with (directory / (key + ".bin")).open("rb") as result:
+        check("100 MiB 实传 6400 块，逐块核对落盘字节和结束位置",
+              all(result.read(len(block)) == struct.pack(">I", offset) + block[4:]
+                  for offset in range(0, maximum, len(block))) and not result.read(1))
 
 
 def verify_applications(db, seven, ten, connect, ticket, check, sensitive):

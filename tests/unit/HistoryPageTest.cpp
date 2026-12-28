@@ -1,4 +1,5 @@
 #include "HistoryPage.h"
+#include "FileMessage.h"
 #include "TcpFrame.h"
 #include "const.h"
 
@@ -44,6 +45,55 @@ TEST(HistoryPage, PreservesLegacyFieldsAndOnlyReturnsOwnClientId) {
     EXPECT_EQ("m1", rows[0]["client_id"].asString());
     EXPECT_FALSE(rows[1].isMember("client_id"));
     EXPECT_FALSE(rows[2].isMember("client_id"));
+}
+
+const std::string fileId = "11111111-2222-4333-8444-555555555555";
+const std::string fileContent = R"({"file_id":"11111111-2222-4333-8444-555555555555","file_name":"记录.bin","file_size":16387,"msg_type":"file"})";
+
+TEST(FileMessage, QtFileAndPastedDescriptionAreDistinct) {
+    using namespace lightchat::file;
+    Description description;
+    ASSERT_EQ(Kind::File, Inspect(fileId, fileContent, description));
+    EXPECT_EQ("记录.bin", description.name);
+    EXPECT_EQ(16387u, description.size);
+    EXPECT_EQ(Kind::Text, Inspect(std::string(32, 'a'), fileContent, description));
+    EXPECT_EQ(Kind::Text, Inspect(fileId, "先看", description));
+    EXPECT_EQ(Kind::Text, Inspect(fileId, R"({"msg_type":"text"})", description));
+    EXPECT_EQ(Kind::Invalid, Inspect("21111111-2222-4333-8444-555555555555", fileContent, description));
+    EXPECT_NE(Completion(7, description.name, description.size), Completion(8, description.name, description.size));
+}
+
+TEST(FileMessage, RejectsIncorrectFileMetadata) {
+    using namespace lightchat::file;
+    Description file;
+    Json::Value body;
+    std::istringstream(fileContent) >> body;
+    for (auto size : {Json::Value(0), Json::Value(-1), Json::Value("3"), Json::Value(1.5), Json::Value(104857601)}) {
+        body["file_size"] = size;
+        EXPECT_EQ(Kind::Invalid, Inspect(fileId, body.toStyledString(), file));
+    }
+    body["file_size"] = 104857600;
+    EXPECT_EQ(Kind::File, Inspect(fileId, body.toStyledString(), file));
+    body["file_name"] = "../x";
+    EXPECT_EQ(Kind::Invalid, Inspect(fileId, body.toStyledString(), file));
+    body["file_name"] = "湖面.png";
+    body["url"] = "unknown";
+    EXPECT_EQ(Kind::Invalid, Inspect(fileId, body.toStyledString(), file));
+    EXPECT_EQ(Kind::Invalid, Inspect(fileId, R"({"msg_type":"file"})", file));
+}
+
+TEST(HistoryPage, IdentifiesFilesForBothSidesWithoutChangingTextOrClientIds) {
+    PageResult page{{Sample(41), Sample(42, 8), Sample(43)}, false, 43};
+    for (auto& message : page.messages) message.content = fileContent;
+    page.messages[0].unique_id = page.messages[1].unique_id = fileId;
+    const auto rows = History(&page)["chat_datas"];
+    ASSERT_EQ(3u, rows.size());
+    EXPECT_EQ(fileId, rows[0]["file_id"].asString());
+    EXPECT_EQ(fileId, rows[0]["client_id"].asString());
+    EXPECT_EQ(fileId, rows[1]["file_id"].asString());
+    EXPECT_FALSE(rows[1].isMember("client_id"));
+    EXPECT_FALSE(rows[2].isMember("file_id"));
+    for (const auto& row : rows) EXPECT_EQ(fileContent, row["msg_content"].asString());
 }
 
 TEST(HistoryPage, SplitsAfterLastCompleteRowIncludingEscapes) {
