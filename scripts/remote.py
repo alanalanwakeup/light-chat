@@ -37,6 +37,12 @@ def parse_args(argv):
             command.add_argument("--check-idle", action="store_true",
                                  help="另等 62 秒，检查网关空闲后的首次握手")
 
+    desktop = commands.add_parser("desktop", help="打包 Windows 和 Linux x64 客户端并在 Linux 上双节点验收")
+    desktop.set_defaults(config="Release", two_nodes=True)
+    desktop.add_argument("--fresh", action="store_true", help="另建空的 Release 构建目录")
+    desktop.add_argument("--test-no-sandbox", action="store_true",
+                         help="仅用于不支持 Chromium 沙箱的隔离测试环境，不写入发行包")
+
     serve = commands.add_parser("serve", help="在本机回环地址打开双节点测试环境，回车停止")
     serve.set_defaults(config="Release", two_nodes=True)
     serve.add_argument("--fresh", action="store_true", help="另建空的 Release 构建目录")
@@ -66,13 +72,17 @@ def invoke(ssh, options, hashes):
     code = runner_source()
     action = options["action"]
     suites = ("protocol", "websocket", "cluster", "browser")
-    if action in (*suites, "auth", "verify", "serve"):
+    if action in (*suites, "auth", "verify", "serve", "desktop"):
         for name in ("storage_runner.py", "storage_checks.py", "auth_checks.py"):
             code += Path(__file__).with_name(name).read_text(encoding="utf-8") + "\n"
-    if action in ("auth", "browser", "verify", "serve"):
+    if action in ("auth", "browser", "verify", "serve", "desktop"):
         code += Path(__file__).with_name("mail_checks.py").read_text(encoding="utf-8") + "\n"
     if action == "serve":
         code += Path(__file__).with_name("serve_preview.py").read_text(encoding="utf-8") + "\n"
+    if action == "desktop":
+        script = Path(__file__).with_name("desktop_checks.mjs").read_text(encoding="utf-8")
+        code += f"DESKTOP_CHECKS = {script!r}\n"
+        code += Path(__file__).with_name("desktop_checks.py").read_text(encoding="utf-8") + "\n"
     if action in ("browser", "verify"):
         script = Path(__file__).with_name("browser_checks.mjs").read_text(encoding="utf-8")
         code += f"BROWSER_CHECKS = {script!r}\n"

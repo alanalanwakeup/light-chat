@@ -160,6 +160,8 @@ def check_web(root, out, hashes, log, options=None):
         if not code and options is not None:
             if options["action"] == "verify":
                 return verify_suites(root, out / "server", log, work, options["ports"])
+            if options["action"] == "desktop":
+                return check_desktop(root, out / "server", log, options, work)
             return run_integration(root, out / "server", log, {**options, "work": work})
         if not code:
             shutil.copytree(work / "dist", out / "dist")
@@ -180,7 +182,7 @@ def build_and_test(root, out, options, log, hashes):
         return CONFIGURE_FAILED
     if stage("编译", ["cmake", "--build", str(out), "--parallel", "2"], log):
         return BUILD_FAILED
-    if options["action"] in ("browser", "serve"):
+    if options["action"] in ("browser", "serve", "desktop"):
         return check_web(root, out, hashes, log, options)
     if options["action"] == "build":
         return 0

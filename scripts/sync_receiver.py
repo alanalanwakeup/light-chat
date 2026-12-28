@@ -19,6 +19,8 @@ SQL_FILES = {"sql/schema.sql", "sql/seed.sql", "sql/upgrade.sql", "tests/fixture
 WEB_FILES = {
     "web/index.html", "web/package.json", "web/package-lock.json",
     "web/tsconfig.json", "web/vite.config.ts",
+    "web/desktop/main.cjs", "web/desktop/preload.cjs",
+    "web/desktop/routes.cjs", "web/desktop/routes.test.js",
 }
 # 只同步旧版 88e31d7 中确认过的界面素材，不能按扩展名放行任意图片。
 QT_ASSETS = {

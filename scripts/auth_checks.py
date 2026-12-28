@@ -174,7 +174,7 @@ def verify_services(db, bin_dir, log, options):
 
         start("StatusServer", status + redis + node_list(nodes), b"StatusServer ready")
         gate_config = status + mysql + redis + f"[GateServer]\nHost={HOST}\nPort={gate}\n"
-        if action in ("auth", "browser", "serve"):
+        if action in ("auth", "browser", "serve", "desktop"):
             start("FileServer", mysql + redis + f"[FileServer]\nPort={file_port}\n", b"FileServer ready")
             inbox = stack.enter_context(mailbox(state))
             verify = f"[VerifyServer]\nSocket={state}/verify.sock\n"
@@ -194,7 +194,7 @@ def verify_services(db, bin_dir, log, options):
             if "ports" in options:
                 entry, preview = options["ports"]
             origin = f"http://{HOST}:{entry}"
-        if action in ("websocket", "browser", "cluster", "serve"):
+        if action in ("websocket", "browser", "cluster", "serve", "desktop"):
             gate_config += f"[WebSocket]\nOrigin={origin}\n" + node_list(routes)
         start("GateServer", gate_config, b"Gate Server listen")
         if action == "protocol":
@@ -229,6 +229,8 @@ def verify_services(db, bin_dir, log, options):
 
         if action == "serve":
             serve_preview(db, gate, file_port, origin, preview, options["work"], processes, inbox.deliveries)
+        elif action == "desktop":
+            verify_desktop(db, gate, file_port, options, check, sensitive)
         elif action == "browser":
             verify_browser(db, gate, file_port, origin, preview, options["work"], check, sensitive, inbox,
                            options["check_idle"], two_nodes)
@@ -250,7 +252,7 @@ def verify_services(db, bin_dir, log, options):
             verify_auth(db, connect, ticket, check, gate, file_port, marker, sensitive)
             verify_registration(db, gate, inbox, check, sensitive, connect)
             verify_password_reset(db, gate, inbox, check, sensitive, connect)
-    if action in ("auth", "browser", "serve"):
+    if action in ("auth", "browser", "serve", "desktop"):
         sensitive.extend(address for address, _ in inbox.deliveries)
         diagnostics = b"".join(output)
         check("服务输出不含验证码或邮件正文", b"code_" not in diagnostics
@@ -265,7 +267,7 @@ def verify_services(db, bin_dir, log, options):
         log("前端和后端服务已停止")
         return
     suite = {"protocol": "协议", "auth": "鉴权", "websocket": "WebSocket",
-             "browser": "浏览器", "cluster": "双节点"}[action]
+             "browser": "浏览器", "cluster": "双节点", "desktop": "桌面端"}[action]
     log(f"{suite}集成检查通过 {passed} 项")
 
 
