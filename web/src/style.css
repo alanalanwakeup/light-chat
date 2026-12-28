@@ -497,7 +497,8 @@ h2 { font-size: 18px; font-weight: 400; }
 .back { display: none; }
 .sync { font-size: 13px; text-align: center; padding: 5px; color: #777; }
 .sync[role="alert"] { color: #b72121; background: #fff4f1; }
-.history { padding: 9px; }
+/* 历史前插由原气泡定位，避免浏览器在首条移出时再自动补偿。 */
+.history { padding: 9px; overflow-anchor: none; }
 .message { display: flex; gap: 11px; padding: 3px; margin-bottom: 6px; }
 .message .avatar { width: 42px; height: 42px; }
 .message > div { min-width: 0; max-width: 60%; }

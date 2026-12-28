@@ -4,6 +4,7 @@ import { Avatar, Avatars } from './Avatar'
 import { Login } from './Login'
 import type { Account, ChatClient, Conversation, Message, Messaging, Session } from './client'
 import { canMessage } from './messages'
+import { useHistoryWindow } from './useHistoryWindow'
 import { Sidebar } from './Tools'
 import { Composer } from './Composer'
 import type { DownloadTask } from './downloads'
@@ -444,7 +445,7 @@ function watchVisibility(update: () => void) {
 function Chat({ account, thread, session, online, visible, back, draft, edit }: ChatProps) {
   const { messaging } = session
   const { peer, messages } = thread
-  const history = useRef<HTMLDivElement>(null)
+  const history = useHistoryWindow(thread, visible)
   useEffect(() => {
     if (!visible || !messaging) return
     messaging.view(thread.id)
@@ -452,15 +453,10 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
   }, [visible, messaging, thread.id])
 
   useEffect(() => {
-    if (visible && thread.sync === 'ready' && thread.unread && thread.latestId) {
+    if (visible && history.following && thread.sync === 'ready' && thread.unread && thread.latestId) {
       messaging?.markRead(thread.id, thread.latestId)
     }
-  }, [visible, messaging, thread.id, thread.sync, thread.unread, thread.latestId, messages])
-
-  useLayoutEffect(() => {
-    const element = history.current
-    if (element) element.scrollTop = element.scrollHeight
-  }, [messages.length, visible])
+  }, [visible, history.following, messaging, thread.id, thread.sync, thread.unread, thread.latestId, messages])
 
   return (
     <section className="chat" aria-label={`与${peer.name}的对话`}>
@@ -476,11 +472,11 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
           <button onClick={() => messaging?.view(thread.id)}>重新同步</button>
         </div>
       )}
-      <div className="history" ref={history} role="log" aria-label="消息记录">
+      <div className="history" {...history.props} role="log" aria-label="消息记录">
         {!messages.length && thread.sync !== 'loading' && thread.sync !== 'error' && (
           <div className="empty">{thread.hasHistory ? '历史消息尚未加载' : '暂无消息记录'}</div>
         )}
-        {messages.map(message => (
+        {history.rows.map(message => (
           <div className={message.mine ? 'message mine' : 'message'} key={message.id}>
             <Avatar person={message.mine ? account : peer} />
             <div>
@@ -511,7 +507,11 @@ function Chat({ account, thread, session, online, visible, back, draft, edit }: 
         ))}
       </div>
       <Composer draft={draft} edit={edit} upload={session.uploadFile} online={online} active={canMessage(peer)}
-        send={messaging && ((text, files) => messaging.send(thread.id, text, files))} />
+        send={messaging && ((text, files) => {
+          if (!messaging.send(thread.id, text, files)) return false
+          history.follow()
+          return true
+        })} />
     </section>
   )
 }
