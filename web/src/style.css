@@ -35,6 +35,8 @@ input, textarea { min-width: 0; width: 100%; }
 }
 .login-notice { min-height: 45px; display: grid; place-items: center; text-align: center; }
 [role="alert"] { color: #b72121; }
+/* 独立登录窗口内容区高 500px，给系统字体的行高差异留出空间。 */
+.desktop .login:not(.email-code) { padding-block: 10px; }
 .login-picture {
   display: block;
   width: min(200px, 100%);
