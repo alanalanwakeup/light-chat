@@ -423,41 +423,13 @@ bool LogicSystem::GetFriendList(int self_id, std::vector<std::shared_ptr<UserInf
 void LogicSystem::GetUserThreadsHandler(std::shared_ptr<CSession> session,
 	int uid, const Json::Value& root)
 {
-	//从数据库加chat_threads记录
-	int last_id = root["thread_id"].asInt();
-
-	Json::Value  rtvalue;
-	rtvalue["error"] = ErrorCodes::Success;
-	rtvalue["uid"] = uid;
-	Defer defer([this, &rtvalue, session]() {
-		std::string return_str = rtvalue.toStyledString();
-		session->Send(return_str, ID_LOAD_CHAT_THREAD_RSP);
-		});
-
-	std::vector<std::shared_ptr<ChatThreadInfo>> threads;
-
-	int page_size = 10;
-	bool load_more = false;
-	int next_last_id = 0;
-	bool res = GetUserThreads(uid, last_id, page_size, threads, load_more, next_last_id);
-	if (!res) {
-		rtvalue["error"] = ErrorCodes::UidInvalid;
-		return;
-	}
-
-	rtvalue["load_more"] = load_more;
-	rtvalue["next_last_id"] = (int)next_last_id;
-	//整理threads数据写入json返回
-	for (auto& thread : threads) {
-		Json::Value thread_value;
-		thread_value["thread_id"] = int(thread->_thread_id);
-		thread_value["type"] = thread->_type;
-		thread_value["user1_id"] = thread->_user1_id;
-		thread_value["user2_id"] = thread->_user2_id;
-		thread_value["unread_count"] = thread->_unread_count;
-		thread_value["latest_message_id"] = thread->_latest_message_id;
-		rtvalue["threads"].append(thread_value);
-	}
+	lightchat::ThreadRows threads;
+	bool more = false;
+	int next = 0;
+	const bool ok = GetUserThreads(uid, root["thread_id"].asInt(), lightchat::kThreadsPerPage,
+		threads, more, next);
+	session->Send(lightchat::EncodeThreads(uid, ok ? &threads : nullptr, more, next),
+		ID_LOAD_CHAT_THREAD_RSP);
 }
 
 bool LogicSystem::GetUserThreads(int64_t userId,

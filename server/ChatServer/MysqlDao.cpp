@@ -539,46 +539,49 @@ bool MysqlDao::GetUserThreads(
 
 
 	try {
-		// 准备分页查询：private_chat only + ORDER + LIMIT N+1
-        std::string sql =
-            "WITH all_threads AS ( "
-            "  SELECT pc.thread_id, 'private' AS type, pc.user1_id, pc.user2_id "
-			"    FROM private_chat pc "
-			"    JOIN friend fr "
-			"      ON fr.self_id = ? "
-			"     AND fr.friend_id = CASE WHEN pc.user1_id = ? THEN pc.user2_id ELSE pc.user1_id END "
-			"     AND fr.status = 1 "
-			"   WHERE (pc.user1_id = ? OR pc.user2_id = ?) "
-			"     AND pc.thread_id > ? "
-            ") "
-            "SELECT t.thread_id, t.type, t.user1_id, t.user2_id, "
-            "       COALESCE((SELECT MAX(cm.message_id) "
-            "                  FROM chat_message cm "
-            "                 WHERE cm.thread_id = t.thread_id), 0) AS latest_message_id, "
-            "       COALESCE((SELECT COUNT(*) "
-            "                  FROM chat_message cm "
-            "             LEFT JOIN chat_thread_read_state rs "
-            "                    ON rs.user_id = ? AND rs.thread_id = cm.thread_id "
-            "                 WHERE cm.thread_id = t.thread_id "
-            "                   AND cm.message_id > COALESCE(rs.last_read_message_id, 0) "
-            "                   AND cm.sender_id <> ?), 0) AS unread_count "
-            "  FROM all_threads t "
-            " ORDER BY t.thread_id "
-            " LIMIT ?;";
+		// 先限定可见的私聊页，再按同一快照中的最大消息号取一行。空会话也保留。
+		const std::string sql = R"(
+            WITH thread_page AS (
+                SELECT pc.thread_id, pc.user1_id, pc.user2_id,
+                       (SELECT MAX(m.message_id) FROM chat_message m
+                         WHERE m.thread_id = pc.thread_id) AS latest_id
+                  FROM private_chat pc
+                  JOIN friend fr
+                    ON fr.self_id = ?
+                   AND fr.friend_id = CASE WHEN pc.user1_id = ? THEN pc.user2_id ELSE pc.user1_id END
+                   AND fr.status = 1
+                 WHERE (pc.user1_id = ? OR pc.user2_id = ?) AND pc.thread_id > ?
+                 ORDER BY pc.thread_id
+                 LIMIT ?
+            )
+            SELECT t.thread_id, 'private' AS type, t.user1_id, t.user2_id,
+                   COALESCE(t.latest_id, 0) AS latest_message_id,
+                   COALESCE(last_msg.unique_id, '') AS latest_key,
+                   last_msg.content AS latest_content, last_msg.created_at AS latest_time,
+                   (SELECT COUNT(*) FROM chat_message cm
+                     LEFT JOIN chat_thread_read_state rs
+                       ON rs.user_id = ? AND rs.thread_id = cm.thread_id
+                    WHERE cm.thread_id = t.thread_id
+                      AND cm.message_id > COALESCE(rs.last_read_message_id, 0)
+                      AND cm.sender_id <> ?) AS unread_count
+              FROM thread_page t
+              LEFT JOIN chat_message last_msg
+                ON last_msg.message_id = t.latest_id
+               AND ((last_msg.sender_id = t.user1_id AND last_msg.recv_id = t.user2_id)
+                 OR (last_msg.sender_id = t.user2_id AND last_msg.recv_id = t.user1_id))
+             ORDER BY t.thread_id
+		)";
 
-		std::unique_ptr<sql::PreparedStatement> pstmt(
-			con->prepareStatement(sql));
-
-		// 绑定参数：? 对应 (userId, userId, lastId, userId, lastId, userId, userId, pageSize+1)
+		std::unique_ptr<sql::PreparedStatement> pstmt(con->prepareStatement(sql));
 		int idx = 1;
 		pstmt->setInt64(idx++, userId);              // friend.self_id
 		pstmt->setInt64(idx++, userId);              // private other id case
 		pstmt->setInt64(idx++, userId);              // private.user1_id
 		pstmt->setInt64(idx++, userId);              // private.user2_id
 		pstmt->setInt64(idx++, lastId);              // private.thread_id > lastId
+		pstmt->setInt(idx++, pageSize + 1);          // LIMIT pageSize+1
 		pstmt->setInt64(idx++, userId);              // read_state.user_id
 		pstmt->setInt64(idx++, userId);              // unread sender_id != userId
-		pstmt->setInt(idx++, pageSize + 1);          // LIMIT pageSize+1
 
 		// 执行
 		std::unique_ptr<sql::ResultSet> res(pstmt->executeQuery());
@@ -593,6 +596,11 @@ bool MysqlDao::GetUserThreads(
 			cti->_user2_id = res->getInt64("user2_id");
 			cti->_latest_message_id = res->getInt64("latest_message_id");
 			cti->_unread_count = res->getInt64("unread_count");
+			if (cti->_latest_message_id > 0 && !res->isNull("latest_time")) {
+				cti->_latest_key = res->getString("latest_key");
+				cti->_latest_content = res->getString("latest_content");
+				cti->_latest_time = res->getString("latest_time");
+			}
 			tmp.push_back(cti);
 		}
 

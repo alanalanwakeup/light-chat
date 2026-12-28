@@ -61,6 +61,9 @@ struct ChatThreadInfo {
 	int _user2_id;
 	int _unread_count = 0;
 	int _latest_message_id = 0;
+	std::string _latest_key;
+	std::string _latest_content;
+	std::string _latest_time;
 };
 
 //聊天消息信息

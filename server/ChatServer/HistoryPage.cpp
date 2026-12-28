@@ -27,6 +27,46 @@ std::string Encode(const Json::Value& body) {
 }
 }  // namespace
 
+std::string EncodeThreads(int uid, const ThreadRows* threads, bool more, int next) {
+    Json::Value body;
+    body["uid"] = uid;
+    body["error"] = threads ? ErrorCodes::Success : ErrorCodes::UidInvalid;
+    if (!threads) return Encode(body);
+
+    body["load_more"] = more;
+    body["next_last_id"] = next;
+    for (const auto& thread : *threads) {
+        Json::Value row;
+        row["thread_id"] = thread->_thread_id;
+        row["type"] = thread->_type;
+        row["user1_id"] = thread->_user1_id;
+        row["user2_id"] = thread->_user2_id;
+        row["unread_count"] = thread->_unread_count;
+        row["latest_message_id"] = thread->_latest_message_id;
+        if (thread->_latest_message_id > 0 && !thread->_latest_time.empty()) {
+            auto& preview = row["preview"];
+            preview["chat_time"] = thread->_latest_time;
+            const auto& text = thread->_latest_content;
+            file::Description file;
+            if (file::Inspect(thread->_latest_key, text, file) == file::Kind::File) {
+                preview["file_name"] = file.name;
+            } else {
+                // 一页十行，每字节最坏转义为六字节。截在 utf8mb4 字符边界。
+                constexpr size_t limit = 384;
+                if (text.size() <= limit) {
+                    preview["text"] = text;
+                } else {
+                    size_t n = limit;
+                    while (n && (text[n] & 0xc0) == 0x80) --n;
+                    preview["text"] = text.substr(0, n) + "…";
+                }
+            }
+        }
+        body["threads"].append(row);
+    }
+    return Encode(body);
+}
+
 std::string EncodeApproval(const FriendApproval& result, int applicant) {
     const auto& peer = result.peer;
     Json::Value body;
