@@ -1,6 +1,6 @@
 # Linux 后端构建与测试
 
-从仓库根目录执行 `python -B scripts/remote.py serve` 可启动双节点环境手动联调，回车停止。执行 `python -B scripts/remote.py verify` 可在全新的 Release 构建目录中串行运行 CTest、前端构建、Vitest、隔离存储和所有业务验收。详见[启动和停止](../README.md#启动和停止双节点)及[全量回归](../README.md#从干净目录验收)。
+从仓库根目录执行 `python -B scripts/remote.py serve` 可启动双节点环境手动联调，回车停止。执行 `python -B scripts/remote.py verify` 可在全新的 Release 构建目录中串行运行 CTest、前端构建、Vitest、隔离存储、后端和浏览器验收。[桌面端打包与验收](DESKTOP.md#打包与验收)单独执行。详见[启动和停止](../README.md#启动和停止双节点)及[全量回归](../README.md#从干净目录验收)。
 
 前端单独使用 `python -B scripts/remote.py web`。在真实后端上做[双账号浏览器验收](WEB.md)时，使用 `python -B scripts/remote.py browser --config Release --tunnel`。
 

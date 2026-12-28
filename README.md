@@ -30,6 +30,16 @@ python -B scripts/remote.py serve --fresh
 
 `serve` 和各测试命令共用同步锁，请先停服再启动另一轮构建或同步。查看日志不需要等锁。启动失败时先看运行日志和退出码，不要按进程名批量停止共享机器上的服务。
 
+## 运行桌面客户端
+
+[桌面便携包](docs/DESKTOP.md)内置与网页相同的界面。完整解压后，直接启动 `LightChat.exe` 或 `LightChat` 可以选择「体验离线演示」。要登录，先按上节启动双节点，在另一个终端进入解压目录，把示例中的 `19080` 换成本轮 `serve` 显示的本机端口。
+
+```powershell
+.\LightChat.exe --port=19080
+```
+
+退出后重开要重新登录。历史仅在同一轮隔离服务中保留。桌面包不含服务、测试账号或安装程序。
+
 ## 从干净目录验收
 
 ```powershell
@@ -41,20 +51,22 @@ if ($LASTEXITCODE -ne 0) { throw '远端回归失败，请查看运行编号和�
 
 `verify` 每次使用新的 `build/remote-release-<运行编号>`，持有同一份源码快照，先运行 CTest、前端类型检查、Vite 生产构建和 Vitest。随后按下表串行验收。每组使用新的临时存储，任一组失败即停止。自动验收结束后不需要手动停服。
 
-2026-12-27 在 Ubuntu 24.04 上复验，使用现有依赖和缓存，新建构建目录和数据目录。CTest 通过 62/62，Vitest 通过 78/78，均无跳过。下表列出各组业务检查的通过数。第 2 至 8 组还各自通过 8 项存储初始化检查。
+2026-12-28 在 Ubuntu 24.04 上从空的 Release 目录复验，使用现有依赖和缓存。Windows 脚本测试 72/72，远端 CTest 117/117、Vitest 395/395，均无跳过。下表统计每组通过的业务检查，第 2 至 8 组还各自通过 8 项存储初始化检查。
 
 | 顺序 | 验收内容 | 通过数 | 单独复验命令 |
 | --- | --- | --- | --- |
 | 1 | 空库、约束、旧库升级与回滚 | 22 | `python -B scripts/storage.py check` |
-| 2 | 登录和私聊成员权限 | 36 | `python -B scripts/remote.py auth --config Release` |
-| 3 | TCP 收发、重试、已读和历史分页 | 46 | `python -B scripts/remote.py protocol --config Release` |
+| 2 | 账号、好友、资料、文件和私聊权限 | 257 | `python -B scripts/remote.py auth --config Release` |
+| 3 | TCP 收发、重试、已读和历史分页 | 53 | `python -B scripts/remote.py protocol --config Release` |
 | 4 | WebSocket 帧转换、连接隔离及空闲 62 秒后首次握手 | 25 | `python -B scripts/remote.py websocket --config Release --check-idle` |
-| 5 | 双节点分配、转发、离线补拉、重复登录和重连计数 | 64 | `python -B scripts/remote.py cluster --config Release` |
-| 6 | 单节点浏览器直连 | 27 | `python -B scripts/remote.py browser --config Release` |
-| 7 | 双节点浏览器直连 | 29 | `python -B scripts/remote.py browser --config Release --two-nodes` |
-| 8 | 双节点浏览器经 SSH 转发，空闲 62 秒后验证心跳及重连 | 30 | `python -B scripts/remote.py browser --config Release --two-nodes --tunnel --check-idle` |
+| 5 | 双节点分配、好友申请与审批、消息转发、离线补拉和重复登录 | 96 | `python -B scripts/remote.py cluster --config Release` |
+| 6 | 单节点浏览器直连 | 140 | `python -B scripts/remote.py browser --config Release` |
+| 7 | 双节点浏览器直连 | 142 | `python -B scripts/remote.py browser --config Release --two-nodes` |
+| 8 | 双节点浏览器经 SSH 转发，空闲 62 秒后验证心跳及重连 | 143 | `python -B scripts/remote.py browser --config Release --two-nodes --tunnel --check-idle` |
 
-表中为 V1 验收时的计数。当前鉴权检查还覆盖验证码与隔离邮件投递、注册事务和新账号登录、重置密码与旧登录票据失效、[头像上传与归属](docs/BUILD.md#头像上传)、[头像下载权限与缓存](docs/BUILD.md#头像下载)、[分块上传与文件归属](docs/BUILD.md#分块上传)、个人资料与缓存、用户查找、好友申请与在线通知、审批事务回滚、旧私聊复用、初始消息与未读、备注写入、单方删除及失败处理。浏览器检查在原有 15 条消息、已读、重试、刷新和断线补拉之外，还会核对查找用户、申请失败后重试、申请分页与待处理数、通过申请、修改备注和重新登录，并用第三个合成账号验证首次私聊、重复申请和在线通过通知。第四个合成账号用于核对单方删除后重新申请、旧私聊恢复、双方继续收发和好友公开资料刷新。双节点模式还会核对刷新和重连前后的实际节点路径。详见[双账号联调](docs/WEB.md#双账号联调)和[跨节点协议验收](docs/BUILD.md#双节点集成检查)。
+三轮浏览器验收都执行相同的 114 个[界面步骤](scripts/browser_checks.py)，还会核对数据库、缓存、节点分配和服务退出。双节点 SSH 轮额外等待 62 秒，检查两端心跳及连接是否保持。按功能查找对应步骤见[旧版功能对照](docs/PARITY.md#建议恢复顺序)。
+
+`verify` 不包含[桌面端验收](docs/DESKTOP.md#打包与验收)。本轮另用 Linux 便携包验证双节点直连和 SSH 统一入口，使用隔离数据，测试进程显式关闭沙箱。Windows 包只做静态检查。
 
 - 用 `python -B scripts/remote.py logs --tail 40` 查看最近一次运行。要定位某一轮，在 `logs` 后追加终端打印的运行编号。以原命令退出码和日志中的「本次运行退出码」为准。单测零用例、失败、跳过均不能算通过，详见[退出码](docs/BUILD.md#退出码)。
 - 单独运行 C++ 或前端单测可用 `python -B scripts/remote.py test --config Release` 或 `python -B scripts/remote.py web`。另用 `python -B scripts/check_sync_remote.py` 和 `python -B scripts/check_remote.py -v` 验证同步保护及构建入口的失败处理，两者使用临时项目。
@@ -67,4 +79,4 @@ if ($LASTEXITCODE -ne 0) { throw '远端回归失败，请查看运行编号和�
 - 私聊里点文件夹按钮多选文件，或把文件拖进输入区[预览附件](docs/WEB.md#附件预览)。选择文件不会自动上传。使用合成文件，点附件下方的「上传」可查看[上传进度和失败重试](docs/WEB.md#分块上传)。也可直接按 Enter 或点击发送，等所有附件上传完再[发送文件消息](docs/WEB.md#文件消息)。图片与普通文件都显示文件气泡。接收方可从实时消息或历史记录点「下载」[另存为](docs/WEB.md#分块下载)，中途失败可重试。上传和下载都支持在当前任务中[暂停与继续](docs/WEB.md#暂停与继续)。
 - 当前只在单台主机的隔离测试环境使用。HTTP、WebSocket 和聊天 TCP 仅绑定回环地址，存储和内部 gRPC 走私有 Unix socket。注册和重置密码使用 yescrypt。预置合成账号在重置前直接比较口令。Redis 令牌无过期时间，内部 gRPC 和 WebSocket 未启用 TLS。不要对外开放或输入真实账号及消息。
 - 断线重连沿用原节点。若在其他窗口登录同一账号，原窗口收到[下线通知](docs/WEB.md#下线提示)后会提示账号已在别处登录，停止重连。刷新后需要重新登录，草稿和未确认消息只保存在内存。单条历史记录编码超过 32000 字节时返回 1013。StatusServer 每分配一次节点就预留一个名额。客户端没有连接时，名额可能保留到下次计数校准，校准周期为 60 秒。
-- 尚未验证跨主机运行、节点故障转移、存储中断、并发压力、长时间运行或其他浏览器及真机。桌面打包留待后续版本。
+- 尚未验证跨主机运行、节点故障转移、存储中断、并发压力、长时间运行或其他浏览器及真机。桌面端单独[打包验收](docs/DESKTOP.md#打包与验收)，Windows 包尚未在真机运行。

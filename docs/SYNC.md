@@ -27,6 +27,7 @@ python -B scripts/sync_source.py
 | `tests/fixtures/` | `tcp_frames.json`、`legacy.sql` |
 | `sql/` | `schema.sql`、`seed.sql`、`upgrade.sql` |
 | `web/` | `index.html`、`package.json`、`package-lock.json`、`tsconfig.json`、`vite.config.ts` |
+| `web/desktop/` | 仅 `main.cjs`、`preload.cjs`、`routes.cjs` 和 `routes.test.js`，排除运行配置与发行包 |
 | `web/src/` | `.ts`、`.tsx`、`.test.ts`、`.test.tsx`、`.css`、`.svg` |
 | `web/src/qt/` | 仅限 `QT_ASSETS` 列出的旧版 JPG 和 PNG，发送端和接收端都核对 SHA-256 |
 
