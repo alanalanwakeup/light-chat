@@ -60,6 +60,10 @@ if(LIGHTCHAT_SERVERS)
     target_link_libraries(avatar_test PRIVATE lightchat_file GTest::gtest_main)
     gtest_discover_tests(avatar_test)
 
+    add_executable(upload_test unit/UploadTest.cpp)
+    target_link_libraries(upload_test PRIVATE lightchat_file GTest::gtest_main)
+    gtest_discover_tests(upload_test)
+
     add_executable(access_test unit/AccessTest.cpp)
     target_link_libraries(access_test PRIVATE lightchat_access GTest::gtest_main)
     gtest_discover_tests(access_test)
