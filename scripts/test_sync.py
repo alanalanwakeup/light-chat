@@ -16,6 +16,12 @@ class SyncTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertTrue(receiver.allowed("web/" + name))
 
+    def test_desktop_only_syncs_sources(self):
+        for name in ("main.cjs", "preload.cjs", "routes.cjs", "routes.test.js"):
+            self.assertTrue(receiver.allowed("web/desktop/" + name))
+        for name in ("config.json", "local.cjs", "LightChat.exe", "dist/index.html", "profile/settings"):
+            self.assertFalse(receiver.allowed("web/desktop/" + name))
+
     def test_qt_assets_are_explicit(self):
         self.assertTrue(receiver.allowed("web/src/qt/figure_mainwindow.jpg"))
         self.assertTrue(receiver.allowed("web/src/qt/chat_icon.png"))

@@ -361,6 +361,15 @@ class TestClient(unittest.TestCase):
                     options["check_idle"] = False
                 invoke.assert_called_with(["ssh"], options, {"x": "hash"})
 
+    def test_desktop_defaults_to_two_nodes_and_sandbox(self):
+        self.assertEqual(vars(remote.parse_args(["desktop"])), {
+            "action": "desktop", "config": "Release", "fresh": False,
+            "two_nodes": True, "test_no_sandbox": False})
+        options = remote.parse_args(["desktop", "--fresh", "--test-no-sandbox"])
+        self.assertTrue(options.fresh and options.test_no_sandbox)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            remote.parse_args(["serve", "--test-no-sandbox"])
+
     def test_two_nodes_option_is_browser_only(self):
         self.assertFalse(remote.parse_args(["browser"]).two_nodes)
         self.assertTrue(remote.parse_args(["browser", "--two-nodes", "--tunnel"]).two_nodes)
@@ -378,18 +387,20 @@ class TestClient(unittest.TestCase):
 
     @patch("remote.subprocess.run", return_value=Mock(returncode=0))
     def test_only_integrations_send_storage_helpers(self, run):
-        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser", "cluster", "verify"):
+        for action in ("build", "test", "auth", "protocol", "websocket", "logs", "web", "browser", "cluster", "verify", "desktop"):
             with self.subTest(action=action):
                 remote.invoke(["ssh"], {"action": action}, {})
                 program = run.call_args.kwargs["input"]
                 compile(program, "<remote>", "exec")
-                integration = action in ("auth", "protocol", "websocket", "browser", "cluster", "verify")
+                integration = action in ("auth", "protocol", "websocket", "browser", "cluster", "verify", "desktop")
                 for helper in (b"class Storage:", b"def verify_storage(", b"def run_integration("):
                     self.assertEqual(helper in program, integration)
                 self.assertEqual(b"def verify_protocol(" in program, action in ("protocol", "verify"))
                 self.assertEqual(b"def verify_websocket(" in program, action in ("websocket", "verify"))
                 self.assertEqual(b"def verify_cluster(" in program, action in ("cluster", "verify"))
-                self.assertEqual(b"def verify_mail(" in program, action in ("auth", "browser", "verify"))
+                self.assertEqual(b"def verify_mail(" in program, action in ("auth", "browser", "verify", "desktop"))
+                self.assertEqual(b"def verify_desktop(" in program, action == "desktop")
+                self.assertEqual(b"_electron.launch(" in program, action == "desktop")
                 self.assertEqual(b"def verify_browser(" in program, action in ("browser", "verify"))
                 self.assertEqual(b"chromium.launch(" in program, action in ("browser", "verify"))
 
